@@ -104,7 +104,7 @@ class Audit:
         cert = None
         if self.certificate is not None:
             c = self.certificate
-            cert = {k: getattr(c, k) for k in ("verdict", "fingerprint", "env")
+            cert = {k: getattr(c, k) for k in ("verdict", "digest", "env")
                     if hasattr(c, k)}
         return {
             "verdict": "portable" if self.portable else "blocked",
