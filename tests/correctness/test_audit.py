@@ -11,6 +11,7 @@ import numpy as np  # noqa: E402
 import tsugi  # noqa: E402
 from tsugi import tile  # noqa: E402
 from tsugi.audit import (  # noqa: E402
+    Audit,
     _graph_ops,
     _iter_graphops,
     audit,
@@ -336,6 +337,32 @@ def test_audit_verdict_is_machine_readable_for_ci_gating():
     # 終了コード契約: OK/INFO は通過・WARN は 1・BLOCK は 2
     assert [_exit_code(r) for r in _Risk] == [0, 0, 1, 2]
     assert ad.exit_code == _exit_code(ad.max_risk)
+
+
+def test_audit_to_dict_includes_certificate_digest():
+    """provenance つき verdict の機械可読 dict が certificate.digest を落とさない。
+
+    Certificate の環境フィンガープリントハッシュは `digest` フィールドだが、
+    `Audit.to_dict()` は実在しない `fingerprint` だけを参照していたため、
+    直列化結果から digest が黙って落ち、CI 側で証明書の同一性を機械照合できなかった。
+    """
+    import json
+
+    rng = np.random.default_rng(0)
+    a = rng.standard_normal((32, 32)).astype(np.float32)
+    ad = audit_runtime(a, a + 1e-4, K=256,
+                       provenance={"rocm": "6.0", "driver": "550"})
+    assert ad.certificate is not None
+
+    d = ad.to_dict()
+    cert = d["certificate"]
+    assert cert is not None
+    assert "digest" in cert, "certificate の digest が to_dict() から落ちている"
+    assert cert["digest"] == ad.certificate.digest
+    json.dumps(d, ensure_ascii=False)
+
+    # certificate 未付与の Audit では従来通り None（digest を捏造しない）
+    assert Audit().to_dict()["certificate"] is None
 
 
 def test_audit_without_cfg_still_runs_portability():
@@ -807,6 +834,7 @@ def main() -> int:
         test_runtime_phase_excluded_from_verdict,
         test_audit_text_has_lifecycle_and_verdict,
         test_audit_verdict_is_machine_readable_for_ci_gating,
+        test_audit_to_dict_includes_certificate_digest,
         test_audit_without_cfg_still_runs_portability,
         test_audit_verdict_is_provenance_stamped,
         test_audit_runtime_oracle_catches_shared_mode,
