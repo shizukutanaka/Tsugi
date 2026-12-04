@@ -1514,20 +1514,33 @@ def _check_meta_integrity() -> None:
     # この製品の存在意義は「出荷してよいか」を CI が自動でゲートすること。だが従来
     # Audit は to_text()（人間向け日本語散文）しか持たず、機械が判定を消費するには
     # 散文の正規表現パースしかなかった（脆い）。構造化データと終了コードを契約にする。
+    # PR #6 の単体テストでは certificate digest が確認されたが、verify の機械検証契約には
+    # 含まれていなかった。CI が消費する JSON で digest まで往復保存されることをここで固定する。
     import json as _json69
 
+    from tsugi.audit import Audit as _Audit69
     from tsugi.report import Risk as _Risk69
     from tsugi.report import exit_code as _ec69
     _ad69 = _au67(_mod67, _cfg67, block_dims=_blk67)
+    _du69 = _Audit69(phases=_ad69.phases).to_dict()
     _d69 = _ad69.to_dict()
     _s69 = _json69.dumps(_d69, ensure_ascii=False)      # Risk が漏れていれば TypeError
+    _as69 = _au67(_mod67, _cfg67, block_dims=_blk67).stamp(driver="550")
+    _ds69 = _as69.to_dict()
+    _ss69 = _json69.dumps(_ds69, ensure_ascii=False)
+    _cert69 = _ds69["certificate"]
     check("Audit verdict is machine-readable (JSON) with a CI exit-code contract",
           _json69.loads(_s69)["max_risk"] == _ad69.max_risk.name
           and _d69["verdict"] == ("portable" if _ad69.portable else "blocked")
           and len(_d69["phases"]) == len(_ad69.phases)
           and {"name", "when", "max_risk", "lines"} <= set(_d69["phases"][0])
           and [_ec69(r) for r in _Risk69] == [0, 0, 1, 2]
-          and _ad69.exit_code == _ec69(_ad69.max_risk))
+          and _ad69.exit_code == _ec69(_ad69.max_risk)
+          and _du69["certificate"] is None
+          and isinstance(_cert69, dict)
+          and "digest" in _cert69
+          and _cert69["digest"] == _as69.certificate.digest
+          and _json69.loads(_ss69) == _ds69)
 
     # 70. 誤差境界モデルの選択（確率的 √K / 最悪ケース K）が判定を実際に支配する。
     # 既定の √K は Higham & Mary の *確率的* 丸め誤差解析（丸め誤差が独立・平均 0 の
