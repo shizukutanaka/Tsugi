@@ -1230,7 +1230,7 @@ def _check_shape_guards() -> None:
 
 
 def _check_meta_integrity() -> None:
-    """不変条件 56-73: orphan テスト・facade 未接続・警告 facade・依存ライセンス・
+    """不変条件 56-74: orphan テスト・facade 未接続・警告 facade・依存ライセンス・
     per-sample δ（Q19）・バージョン整合・SSA fork 接続（A-12 Round 1/2/3）・task レベル
     shared-mode（Q31）・denormal 率（Q16）・橋の仮定明示（Q15）・判定の機械可読性
     （First Principles）・誤差境界モデルの選択（確率的/最悪ケース）・検出境界の seed 非依存性（Q43）・
@@ -1631,6 +1631,30 @@ def _check_meta_integrity() -> None:
           and _rtr72(0.0, 1e-2) == 0 and _rtr72(2e-2, 1e-2) == 0
           and _n1_72 > 1 and abs(_n2_72 / _n1_72 - 4.0) < 0.1
           and _rtr72(1e-3, 1e-2, 0.99) > _rtr72(1e-3, 1e-2, 0.95))
+
+    # 74. README に書かれた件数（不変条件・スイート・テスト関数）が実測値と一致する。
+    # 手書きの実測値は同じ変更で実測し直されない限り静かに陳腐化する。実例として PR #6
+    # ではテスト関数が増えたのに README は 298 のまま残り、主張と実態がずれた。
+    # 「正しさの真値」を謳う検証層製品では README の検証件数自体も機械的に固定する。
+    import re as _re74
+
+    _readme74 = (ROOT / "README.md").read_text(encoding="utf-8")
+    _claim_line74 = next((ln for ln in _readme74.splitlines()
+                          if "invariants" in ln and "テスト関数" in ln), "")
+    _inv74 = _re74.search(r"(\d+)/(\d+)\s+invariants", _claim_line74)
+    _suite74 = _re74.search(r"全(\d+)スイート(\d+)テスト関数", _claim_line74)
+    _files74 = sorted((ROOT / "tests" / "correctness").glob("test_*.py"))
+    _test_count74 = sum(
+        len(_re74.findall(r"^def test_", p.read_text(encoding="utf-8"), _re74.M))
+        for p in _files74
+    )
+    _expected_invariants74 = len(INVARIANTS) + 1  # この check 自身を含む総数
+    check("README stated counts (invariants / suites / test functions) match the measured reality",
+          _inv74 is not None and _suite74 is not None
+          and int(_suite74.group(1)) == len(_files74)
+          and int(_suite74.group(2)) == _test_count74
+          and int(_inv74.group(1)) == _expected_invariants74
+          and int(_inv74.group(2)) == _expected_invariants74)
 
 
 def main() -> int:
