@@ -1632,13 +1632,15 @@ def _check_meta_integrity() -> None:
           and _n1_72 > 1 and abs(_n2_72 / _n1_72 - 4.0) < 0.1
           and _rtr72(1e-3, 1e-2, 0.99) > _rtr72(1e-3, 1e-2, 0.95))
 
-    # 74. README に書かれた件数（不変条件・スイート・テスト関数）が実測値と一致する。
-    # 手書きの実測値は同じ変更で実測し直されない限り静かに陳腐化する。実例として PR #6
-    # ではテスト関数が増えたのに README は 298 のまま残り、主張と実態がずれた。
-    # 「正しさの真値」を謳う検証層製品では README の検証件数自体も機械的に固定する。
+    # 74. README・監査台帳・検証仕様に書かれた件数（不変条件・スイート・テスト関数）が
+    # 実測値と一致する。手書きの実測値は同じ変更で実測し直されない限り静かに陳腐化する。
+    # 実例として PR #6 ではテスト関数が増えたのに README は 298 のまま残り、主張と実態が
+    # ずれた。「正しさの真値」を謳う検証層製品では検証件数の主張自体も機械的に固定する。
     import re as _re74
 
     _readme74 = (ROOT / "README.md").read_text(encoding="utf-8")
+    _feature_audit74 = (ROOT / "docs" / "FEATURE-AUDIT.md").read_text(encoding="utf-8")
+    _spec_verification74 = (ROOT / "docs" / "SPEC-verification.md").read_text(encoding="utf-8")
     _claim_line74 = next((ln for ln in _readme74.splitlines()
                           if "invariants" in ln and "テスト関数" in ln), "")
     _inv74 = _re74.search(r"(\d+)/(\d+)\s+invariants", _claim_line74)
@@ -1649,12 +1651,34 @@ def _check_meta_integrity() -> None:
         for p in _files74
     )
     _expected_invariants74 = len(INVARIANTS) + 1  # この check 自身を含む総数
-    check("README stated counts (invariants / suites / test functions) match the measured reality",
+    _audit_scale74 = _re74.search(
+        r"`verify\.py` に (\d+)/(\d+) の機械検証可能な不変条件。\s*\n\s*"
+        r"`tests/correctness/` に (\d+) テストファイル",
+        _feature_audit74,
+    )
+    _audit_footer74 = _re74.search(
+        r"\*\*機械検証可能な不変条件 (\d+) 件\*\*（`verify\.py`）と (\d+) テストファイル",
+        _feature_audit74,
+    )
+    _spec_counts74 = _re74.search(
+        r"不変条件は `verify\.py`（(\d+)）、実行可能な真値は `tests/correctness/`（(\d+) 関数）",
+        _spec_verification74,
+    )
+    check("README/docs stated counts (invariants / suites / test functions) match the measured reality",
           _inv74 is not None and _suite74 is not None
+          and _audit_scale74 is not None and _audit_footer74 is not None
+          and _spec_counts74 is not None
           and int(_suite74.group(1)) == len(_files74)
           and int(_suite74.group(2)) == _test_count74
           and int(_inv74.group(1)) == _expected_invariants74
-          and int(_inv74.group(2)) == _expected_invariants74)
+          and int(_inv74.group(2)) == _expected_invariants74
+          and int(_audit_scale74.group(1)) == _expected_invariants74
+          and int(_audit_scale74.group(2)) == _expected_invariants74
+          and int(_audit_scale74.group(3)) == len(_files74)
+          and int(_audit_footer74.group(1)) == _expected_invariants74
+          and int(_audit_footer74.group(2)) == len(_files74)
+          and int(_spec_counts74.group(1)) == _expected_invariants74
+          and int(_spec_counts74.group(2)) == _test_count74)
 
 
 def main() -> int:
