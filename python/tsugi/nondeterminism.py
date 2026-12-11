@@ -227,7 +227,13 @@ def attribute(cross_diff: float, noise_floor: float, tol: float) -> str:
     [0, noise]      → INDISTINGUISHABLE（ベンダー内ノイズと区別不能）
     (noise, tol]    → EQUIVALENT（ノイズと区別できる正当な数値差）
     (tol, ∞)        → DIVERGENT
+
+    noise_floor と tol は有限かつ非負のみ受理する（それ以外は比較が False に化けて
+    INDISTINGUISHABLE をすり抜け EQUIVALENT に化けるため、fail-loud に ValueError）。
     """
+    for name, bound in (("noise_floor", noise_floor), ("tol", tol)):
+        if not math.isfinite(bound) or bound < 0.0:
+            raise ValueError(f"{name} must be finite and >= 0, got {bound!r}")
     if cross_diff <= noise_floor:
         return INDISTINGUISHABLE
     if cross_diff <= tol:

@@ -98,6 +98,30 @@ def test_attribute_three_regimes():
     assert attribute(2e-2, 1e-4, 1e-2) == DIVERGENT            # 許容超
 
 
+def test_attribute_rejects_invalid_noise_floor_and_tol():
+    # noise_floor=NaN では cross <= nan が常 False、負値でも同様にすり抜けて
+    # INDISTINGUISHABLE を飛ばし EQUIVALENT に化けていた（巡回1536で確定の偽OK）。
+    # attribute() を単一の漏斗として、有限かつ非負でない床/許容は fail-loud に弾く。
+    for bad in (float("nan"), float("inf"), float("-inf"), -5.0, -1e-12):
+        for bad_noise, bad_tol in ((bad, 1e-2), (1e-4, bad)):
+            try:
+                attribute(0.0, bad_noise, bad_tol)
+                raise AssertionError(
+                    f"attribute(0, {bad_noise}, {bad_tol}) が ValueError にならない")
+            except ValueError:
+                pass
+
+
+def test_attribute_accepts_zero_and_positive_bounds():
+    # 正当値（0・正の値）では従来どおり 3 状態が返る pin（ガードが正当入力を弾かないこと）
+    assert attribute(0.0, 0.0, 0.0) == INDISTINGUISHABLE      # 床=0・差=0 → 区別不能
+    assert attribute(1e-3, 0.0, 1e-2) == EQUIVALENT           # 床=0（決定論）でも許容内
+    assert attribute(2e-2, 0.0, 1e-2) == DIVERGENT            # 許容超
+    assert attribute(0.5e-4, 1e-4, 1e-2) == INDISTINGUISHABLE
+    assert attribute(5e-3, 1e-4, 1e-2) == EQUIVALENT
+    assert attribute(2e-2, 1e-4, 1e-2) == DIVERGENT
+
+
 def test_indistinguishable_for_truly_equivalent_vendors():
     # 真に等価な 2 ベンダー（同じ部分和・atomic 順だけ違う）→ クロス差はノイズ程度
     # 累積は fp32 なので dtype=float32 が忠実（fp16 許容は粗すぎて何でも EQ にする）
@@ -254,6 +278,8 @@ def main() -> int:
         test_reduction_is_nondeterministic,
         test_noise_floor_is_positive,
         test_attribute_three_regimes,
+        test_attribute_rejects_invalid_noise_floor_and_tol,
+        test_attribute_accepts_zero_and_positive_bounds,
         test_indistinguishable_for_truly_equivalent_vendors,
         test_real_divergence_still_detected_above_noise,
         test_single_run_comparison_is_flaky,
