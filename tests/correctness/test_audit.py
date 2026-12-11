@@ -525,6 +525,20 @@ def test_audit_runtime_passes_equivalent_within_noise():
     assert {"envelope", "equivalence"} <= names
 
 
+def test_audit_runtime_rejects_invalid_noise_floor():
+    # noise_floor=NaN（および負値）は equivalence 層の 3 状態帰属で比較が False に化けて
+    # INDISTINGUISHABLE をすり抜け EQUIVALENT/exit 0 に化けていた（巡回1536で確定の偽OK）。
+    # attribute() のガードにより audit_runtime 入口でも fail-loud に ValueError になる。
+    rng = np.random.default_rng(0)
+    a = rng.standard_normal((64, 64)).astype(np.float32)
+    for bad in (float("nan"), float("-inf"), -1.0):
+        try:
+            audit_runtime(a, a.copy(), K=64, noise_floor=bad)
+            raise AssertionError(f"noise_floor={bad} が ValueError にならない（偽OK の疑い）")
+        except ValueError:
+            pass
+
+
 def test_audit_runtime_envelope_wires_outlier_and_softmax_checks():
     """audit_runtime の envelope phase が check_outlier_features・check_softmax_input を
     接続する（FEATURE-AUDIT.md 由来の追加調査で発見・修正）。
@@ -843,6 +857,7 @@ def main() -> int:
         test_audit_runtime_layer_diagnosis_pinpoints_divergent_layer,
         test_audit_runtime_worst_case_search_finds_envelope_counterexample,
         test_audit_runtime_passes_equivalent_within_noise,
+        test_audit_runtime_rejects_invalid_noise_floor,
         test_audit_runtime_envelope_wires_outlier_and_softmax_checks,
         test_audit_runtime_rejects_shape_mismatch_without_broadcast,
         test_audit_runtime_blocks_real_divergence,
