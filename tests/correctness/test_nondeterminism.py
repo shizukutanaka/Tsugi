@@ -242,6 +242,46 @@ def test_runs_to_resolve_turns_indistinguishable_into_a_next_step():
     assert runs_to_resolve(1e-3, 1e-2, 0.99) > runs_to_resolve(1e-3, 1e-2, 0.95)
 
 
+def test_runs_to_resolve_rejects_invalid_inputs():
+    # 壊れた 1 値が abs()・NaN 比較・内部変換エラーで別の結果に化けないよう、
+    # attribute() と同型に入口で理由つき ValueError にそろえる。
+    from tsugi.nondeterminism import runs_to_resolve
+
+    def expect_value_error(name, call):
+        try:
+            call()
+        except ValueError as e:
+            assert name in str(e), f"{name} がエラー文面に無い: {e}"
+            return
+        raise AssertionError(f"{name} の不正入力が ValueError にならない")
+
+    for bad in (float("nan"), float("inf"), float("-inf"), -1.0):
+        expect_value_error("cross_diff", lambda: runs_to_resolve(bad, 1.0))
+        expect_value_error("noise_floor", lambda: runs_to_resolve(0.5, bad))
+    for bad in (float("nan"), float("inf"), float("-inf"), 0.0, 1.0, -0.1, 1.5):
+        expect_value_error("confidence", lambda: runs_to_resolve(0.5, 1.0, confidence=bad))
+    for bad in (0, -1, float("nan")):
+        expect_value_error("max_runs", lambda: runs_to_resolve(0.5, 1.0, max_runs=bad))
+    expect_value_error("cross_diff", lambda: runs_to_resolve("bad", 1.0))
+    expect_value_error("noise_floor", lambda: runs_to_resolve(0.5, "bad"))
+    expect_value_error("confidence", lambda: runs_to_resolve(0.5, 1.0, confidence="bad"))
+    expect_value_error("max_runs", lambda: runs_to_resolve(0.5, 1.0, max_runs="bad"))
+
+
+def test_runs_to_resolve_normal_results_are_unchanged():
+    # ガードは正常系の戻り値を変えない（既存の比率確認に加え、代表値を厳密に pin する）。
+    from tsugi.nondeterminism import runs_to_resolve
+
+    assert runs_to_resolve(0.0, 1e-2) == 0
+    assert runs_to_resolve(1e-3, 0.0) == 0
+    assert runs_to_resolve(2e-2, 1e-2) == 0
+    assert runs_to_resolve(0.5, 1.0) == 11
+    assert runs_to_resolve(1e-3, 1e-2) == 271
+    assert runs_to_resolve(5e-4, 1e-2) == 1082
+    assert runs_to_resolve(1e-3, 1e-2, 0.99) == 541
+    assert runs_to_resolve(1e-6, 1.0, max_runs=10) == 10
+
+
 def test_compare_stable_reports_runs_needed_when_indistinguishable():
     """compare_stable が INDISTINGUISHABLE 時に「あと何 run で決着するか」を出す。
 
@@ -289,6 +329,8 @@ def main() -> int:
         test_op_catalog_tolerates_naming_variants,
         test_classify_nondeterminism_requires_noise_floor,
         test_runs_to_resolve_turns_indistinguishable_into_a_next_step,
+        test_runs_to_resolve_rejects_invalid_inputs,
+        test_runs_to_resolve_normal_results_are_unchanged,
         test_compare_stable_reports_runs_needed_when_indistinguishable,
     ]
     for t in tests:
