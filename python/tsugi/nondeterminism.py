@@ -259,13 +259,37 @@ def runs_to_resolve(cross_diff: float, noise_floor: float,
     d=0（完全一致）なら分離すべき差が無いので 0。d>σ なら既に分離済みで 0。
 
     confidence: 片側信頼水準（既定 0.95 → z≈1.645）。max_runs は非現実的な巨大値の上限。
+    cross_diff・noise_floor は有限かつ非負、confidence は開区間 (0, 1)、max_runs は
+    1 以上のみ受理する（不正値が abs() や比較失敗で別の値に化けないよう、fail-loud に
+    ValueError）。
     """
-    d = abs(float(cross_diff))
-    sigma = abs(float(noise_floor))
+    def _float_arg(name: str, value) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{name} must be a real number, got {value!r}") from exc
+
+    d = _float_arg("cross_diff", cross_diff)
+    sigma = _float_arg("noise_floor", noise_floor)
+    conf = _float_arg("confidence", confidence)
+    for name, original, value in (
+            ("cross_diff", cross_diff, d), ("noise_floor", noise_floor, sigma)):
+        if not math.isfinite(value) or value < 0.0:
+            raise ValueError(f"{name} must be finite and >= 0, got {original!r}")
+    if not math.isfinite(conf) or not 0.0 < conf < 1.0:
+        raise ValueError(
+            f"confidence must be finite and in the open interval (0, 1), got {confidence!r}")
+    try:
+        max_runs_valid = max_runs >= 1
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"max_runs must be a real number >= 1, got {max_runs!r}") from exc
+    if not max_runs_valid:
+        raise ValueError(f"max_runs must be >= 1, got {max_runs!r}")
+
     if d <= 0.0 or sigma <= 0.0 or d > sigma:
         return 0                       # 差が無い／ノイズが無い／既に分離済み
     # 片側正規分位点（scipy 非依存の逆誤差関数近似・0.90/0.95/0.99 を実用範囲で被覆）
-    z = math.sqrt(2.0) * _erfinv(2.0 * confidence - 1.0)
+    z = math.sqrt(2.0) * _erfinv(2.0 * conf - 1.0)
     n = math.ceil((z * sigma / d) ** 2)
     return int(min(max(n, 1), max_runs))
 
