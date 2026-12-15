@@ -90,6 +90,17 @@ def unit_roundoff(dtype: str) -> float:
     return UNIT_ROUNDOFF.get(dtype, UNIT_ROUNDOFF["float32"])
 
 
+def _validate_finite_nonnegative(name: str, value: float) -> None:
+    """有限かつ非負の数値引数だけを通す（不正値を max()/比較で黙って化けさせない）。"""
+    try:
+        finite = math.isfinite(value)
+        nonnegative = value >= 0.0
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be finite and >= 0, got {value!r}") from exc
+    if not finite or not nonnegative:
+        raise ValueError(f"{name} must be finite and >= 0, got {value!r}")
+
+
 def _dim_factor(K: int, model: str) -> float:
     """誤差境界の *次元依存項*。model で確率的（√K）／最悪ケース（K）を選ぶ。
 
@@ -125,6 +136,9 @@ def expected_gemm_abs_error(K: int, dtype: str = "float16",
     model: `"probabilistic"`（既定・√K・Higham & Mary）／`"worstcase"`（K・Wilkinson）。
       詳細と選択基準は `_dim_factor` の docstring を参照。
     """
+    _validate_finite_nonnegative("K", K)
+    _validate_finite_nonnegative("scale", scale)
+    _validate_finite_nonnegative("safety", safety)
     u = unit_roundoff(dtype)
     return safety * _dim_factor(K, model) * u * scale
 
@@ -136,8 +150,11 @@ def derive_tolerance(K: int, dtype: str = "float16", scale: float = 1.0,
 
     noise_floor: ハードウェアの run-to-run 非決定性の実測幅（あれば）。
     model: 誤差境界のモデル（`"probabilistic"` 既定 / `"worstcase"`・`_dim_factor` 参照）。
+    K・scale・noise_floor・safety は有限かつ非負のみ受理する（不正値が max() や
+    比較で別の許容に化けないよう、fail-loud に ValueError）。
     返り値: equivalence.compare に渡せる {atol, rtol} 形式（model も併記）。
     """
+    _validate_finite_nonnegative("noise_floor", noise_floor)
     derived = expected_gemm_abs_error(K, dtype, scale, safety, model)
     atol = max(derived, noise_floor)
     # 相対許容は dtype 由来の最小桁＋累積項（次元項は atol と同じモデルに従う）

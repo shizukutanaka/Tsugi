@@ -72,6 +72,43 @@ def test_noise_floor_widens_tolerance():
     t1 = derive_tolerance(512, "float16", noise_floor=1.0)
     assert t1["atol"] >= t0["atol"]
 
+    # nan/inf/負値は比較や max() で別の結果に化けるため、入口で引数名つきに拒否する
+    # （nondeterminism.attribute / runs_to_resolve と同型の fail-loud 境界）。
+    def expect_value_error(name, call, *args, **kwargs):
+        try:
+            call(*args, **kwargs)
+        except ValueError as e:
+            assert name in str(e), f"{name} がエラー文面に無い: {e}"
+            return
+        raise AssertionError(f"{name} の不正入力が ValueError にならない")
+
+    for bad in (float("nan"), float("inf"), float("-inf"), -1.0):
+        expect_value_error("noise_floor", derive_tolerance, 512, "float16", noise_floor=bad)
+        expect_value_error("scale", derive_tolerance, 512, "float16", scale=bad)
+        expect_value_error("safety", derive_tolerance, 512, "float16", safety=bad)
+        expect_value_error("K", derive_tolerance, bad, "float16")
+        expect_value_error("scale", expected_gemm_abs_error, 512, "float16", scale=bad)
+        expect_value_error("safety", expected_gemm_abs_error, 512, "float16", safety=bad)
+        expect_value_error("K", expected_gemm_abs_error, bad, "float16")
+
+    # 正常入力の返り値はガード追加前と変えない（代表値を厳密に pin する）。
+    assert derive_tolerance(512, "float16") == {
+        "atol": 0.04419417382415922,
+        "rtol": 0.04419417382415922,
+        "derived": 0.04419417382415922,
+        "noise_floor": 0.0,
+        "model": "probabilistic",
+    }
+    assert derive_tolerance(
+        512, "float16", scale=2.5, noise_floor=0.02, safety=3.0,
+    ) == {
+        "atol": 0.08286407592029854,
+        "rtol": 0.03314563036811942,
+        "derived": 0.08286407592029854,
+        "noise_floor": 0.02,
+        "model": "probabilistic",
+    }
+
 
 def test_tolerance_tracks_scale_across_extremes():
     # Q17: テストが scale~1 に偏る盲点を塞ぐ。scale≪1 と scale≫1 で
