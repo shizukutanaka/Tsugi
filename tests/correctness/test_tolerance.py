@@ -148,6 +148,47 @@ def test_safety_is_single_source():
             == detectability_floor(256, "float16", safety=SAFETY)["rel"])
 
 
+def test_nonfinite_tolerance_from_finite_inputs_is_rejected():
+    """有限入力でも積のオーバーフローで atol/rtol が inf/nan 化する経路を塞ぐ。
+
+    入口ガード（noise_floor/scale/safety/K の nan/inf 拒否）は先行修正で入ったが、
+    入力がすべて有限でも safety·√K·u·scale の積が float64 範囲を超えると
+    derived/atol/rtol が inf に overflow し、inf に 0 が掛かる経路では nan 化する。
+    非 finite の atol は equivalence._compare_with の
+    `close = abs_err <= atol + rtol·|a|` で常に真（inf → 偽OK）／常に偽（nan → 過剰検出）
+    へ黙って倒れるため、derive_tolerance は理由つき ValueError で拒否する。
+    """
+    import math
+
+    def expect_overflow_rejected(label, **kwargs):
+        try:
+            derive_tolerance(**kwargs)
+        except ValueError as e:
+            assert "non-finite" in str(e) or "overflow" in str(e), \
+                f"{label}: 理由なし拒否（エラー文面に overflow/non-finite が無い）: {e}"
+            return
+        raise AssertionError(f"{label}: 非 finite 許容が黙って返った（偽OK/過剰検出の温床）")
+
+    # atol が inf に overflow（scale 経路・safety 経路）
+    expect_overflow_rejected("scale overflow", K=1e8, scale=1e308)
+    expect_overflow_rejected("safety overflow", K=1e10, safety=1e308)
+    # inf × 0.0 = nan 経路（safety·√K が inf 化後に scale=0 で nan 化）
+    expect_overflow_rejected("inf-times-zero nan", K=1e10, safety=1e308, scale=0.0)
+    # worstcase モデルでも同じ overflow 経路がある（次元項が K 倍でさらに粗い）
+    expect_overflow_rejected("worstcase overflow", K=1e8, scale=1e308, model="worstcase")
+
+    # 有限に収まるギリギリの入力は従来通り返る（拒否の過剰適用をしない）
+    near_limit = derive_tolerance(K=1e8, scale=1e300)
+    assert all(math.isfinite(v) for v in
+               (near_limit["atol"], near_limit["rtol"], near_limit["derived"]))
+
+    # 有限入力の計算結果はガード追加前と完全一致（代表値を厳密に pin・既存 pin の再確認）
+    assert derive_tolerance(512, "float16")["atol"] == 0.04419417382415922
+    assert derive_tolerance(
+        512, "float16", scale=2.5, noise_floor=0.02, safety=3.0,
+    )["atol"] == 0.08286407592029854
+
+
 def test_worstcase_model_is_strictly_looser_than_probabilistic():
     """誤差境界モデルの選択（確率的 √K / 最悪ケース K）が判定を実際に支配する。
 
@@ -209,6 +250,7 @@ def main() -> int:
         test_derived_reclassifies_largeK_case,
         test_derived_still_catches_real_divergence,
         test_noise_floor_widens_tolerance,
+        test_nonfinite_tolerance_from_finite_inputs_is_rejected,
         test_tolerance_tracks_scale_across_extremes,
         test_worstcase_model_is_strictly_looser_than_probabilistic,
         test_explain_surfaces_probabilistic_bound_caveat,
