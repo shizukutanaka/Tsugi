@@ -157,12 +157,14 @@ def test_nonfinite_tolerance_from_finite_inputs_is_rejected():
     非 finite の atol は equivalence._compare_with の
     `close = abs_err <= atol + rtol·|a|` で常に真（inf → 偽OK）／常に偽（nan → 過剰検出）
     へ黙って倒れるため、derive_tolerance は理由つき ValueError で拒否する。
+    公開されている導出中間値 expected_gemm_abs_error も同じ overflow で inf/nan を
+    返せば、最終 dict を介さない利用経路が黙って壊れるため同じ境界で拒否する。
     """
     import math
 
-    def expect_overflow_rejected(label, **kwargs):
+    def expect_overflow_rejected(label, call, **kwargs):
         try:
-            derive_tolerance(**kwargs)
+            call(**kwargs)
         except ValueError as e:
             assert "non-finite" in str(e) or "overflow" in str(e), \
                 f"{label}: 理由なし拒否（エラー文面に overflow/non-finite が無い）: {e}"
@@ -170,20 +172,30 @@ def test_nonfinite_tolerance_from_finite_inputs_is_rejected():
         raise AssertionError(f"{label}: 非 finite 許容が黙って返った（偽OK/過剰検出の温床）")
 
     # atol が inf に overflow（scale 経路・safety 経路）
-    expect_overflow_rejected("scale overflow", K=1e8, scale=1e308)
-    expect_overflow_rejected("safety overflow", K=1e10, safety=1e308)
+    expect_overflow_rejected("scale overflow", derive_tolerance, K=1e8, scale=1e308)
+    expect_overflow_rejected("safety overflow", derive_tolerance, K=1e10, safety=1e308)
     # inf × 0.0 = nan 経路（safety·√K が inf 化後に scale=0 で nan 化）
-    expect_overflow_rejected("inf-times-zero nan", K=1e10, safety=1e308, scale=0.0)
+    expect_overflow_rejected("inf-times-zero nan", derive_tolerance,
+                             K=1e10, safety=1e308, scale=0.0)
     # worstcase モデルでも同じ overflow 経路がある（次元項が K 倍でさらに粗い）
-    expect_overflow_rejected("worstcase overflow", K=1e8, scale=1e308, model="worstcase")
+    expect_overflow_rejected("worstcase overflow", derive_tolerance,
+                             K=1e8, scale=1e308, model="worstcase")
+
+    # 最終 dict を介さずに公開される導出中間値も同じ overflow を黙って返さない
+    expect_overflow_rejected("intermediate scale overflow", expected_gemm_abs_error,
+                             K=1e8, scale=1e308)
+    expect_overflow_rejected("intermediate inf-times-zero nan", expected_gemm_abs_error,
+                             K=1e10, safety=1e308, scale=0.0)
 
     # 有限に収まるギリギリの入力は従来通り返る（拒否の過剰適用をしない）
     near_limit = derive_tolerance(K=1e8, scale=1e300)
     assert all(math.isfinite(v) for v in
                (near_limit["atol"], near_limit["rtol"], near_limit["derived"]))
+    assert math.isfinite(expected_gemm_abs_error(K=1e8, scale=1e300))
 
     # 有限入力の計算結果はガード追加前と完全一致（代表値を厳密に pin・既存 pin の再確認）
     assert derive_tolerance(512, "float16")["atol"] == 0.04419417382415922
+    assert expected_gemm_abs_error(512, "float16") == 0.04419417382415922
     assert derive_tolerance(
         512, "float16", scale=2.5, noise_floor=0.02, safety=3.0,
     )["atol"] == 0.08286407592029854
