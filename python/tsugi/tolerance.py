@@ -151,7 +151,9 @@ def derive_tolerance(K: int, dtype: str = "float16", scale: float = 1.0,
     noise_floor: ハードウェアの run-to-run 非決定性の実測幅（あれば）。
     model: 誤差境界のモデル（`"probabilistic"` 既定 / `"worstcase"`・`_dim_factor` 参照）。
     K・scale・noise_floor・safety は有限かつ非負のみ受理する（不正値が max() や
-    比較で別の許容に化けないよう、fail-loud に ValueError）。
+    比較で別の許容に化けないよう、fail-loud に ValueError）。有限入力でも
+    積のオーバーフローで atol/rtol が非有限化した場合は同様に ValueError
+    （非有限の許容が下流比較を常に真／常に偽へ黙って倒すのを防ぐ）。
     返り値: equivalence.compare に渡せる {atol, rtol} 形式（model も併記）。
     """
     _validate_finite_nonnegative("noise_floor", noise_floor)
@@ -159,6 +161,19 @@ def derive_tolerance(K: int, dtype: str = "float16", scale: float = 1.0,
     atol = max(derived, noise_floor)
     # 相対許容は dtype 由来の最小桁＋累積項（次元項は atol と同じモデルに従う）
     rtol = max(unit_roundoff(dtype) * _dim_factor(K, model) * safety, 1e-3)
+    # 入力はすべて有限でも、積の連鎖（safety·√K·u·scale 等）が float64 を
+    # オーバーフローすると atol/rtol が inf 化し、inf に 0 を掛ける経路では nan 化する。
+    # 非有限の atol は下流の比較判定（equivalence._compare_with の
+    # `close = abs_err <= atol + rtol·|a|`）で常に真（inf・偽OK）／常に偽（nan・過剰検出）
+    # へ黙って倒れるため、入口ガードと同じ fail-loud 作法で理由つきに拒否する。
+    if not (math.isfinite(atol) and math.isfinite(rtol)):
+        raise ValueError(
+            f"derive_tolerance overflowed to non-finite tolerance "
+            f"(atol={atol!r}, rtol={rtol!r}) from finite inputs "
+            f"K={K!r}, scale={scale!r}, noise_floor={noise_floor!r}, "
+            f"safety={safety!r}: the magnitude product exceeds float64 range; "
+            "a non-finite atol would silently force every downstream comparison "
+            "to always-equivalent (inf) or always-divergent (nan)")
     return {"atol": atol, "rtol": rtol, "derived": derived,
             "noise_floor": noise_floor, "model": model}
 
