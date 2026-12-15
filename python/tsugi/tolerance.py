@@ -135,12 +135,26 @@ def expected_gemm_abs_error(K: int, dtype: str = "float16",
     scale: 出力要素の典型的な大きさ（標準正規入力なら ~sqrt(K)）。
     model: `"probabilistic"`（既定・√K・Higham & Mary）／`"worstcase"`（K・Wilkinson）。
       詳細と選択基準は `_dim_factor` の docstring を参照。
+    K・scale・safety は有限かつ非負のみ受理し、有限入力でも積が非有限化した場合は
+    ValueError とする（公開中間値が下流へ inf/nan を黙って持ち込まないため）。
     """
     _validate_finite_nonnegative("K", K)
     _validate_finite_nonnegative("scale", scale)
     _validate_finite_nonnegative("safety", safety)
     u = unit_roundoff(dtype)
-    return safety * _dim_factor(K, model) * u * scale
+    error_bound = safety * _dim_factor(K, model) * u * scale
+    # 入力が有限でも積の連鎖が float64 を超えると inf 化し、inf × 0.0 の経路では
+    # nan 化する。この関数は derive_tolerance の中間値であると同時に公開 API なので、
+    # 最終 dict 側のガードに頼らずここで拒否しないと、直接利用する下流が
+    # 非有限の境界を黙って引き継ぐ。
+    if not math.isfinite(error_bound):
+        raise ValueError(
+            f"expected_gemm_abs_error overflowed to non-finite error bound "
+            f"(value={error_bound!r}) from finite inputs "
+            f"K={K!r}, scale={scale!r}, safety={safety!r}, model={model!r}: "
+            "the magnitude product exceeds float64 range; a non-finite "
+            "intermediate would silently poison downstream tolerance calculations")
+    return error_bound
 
 
 def derive_tolerance(K: int, dtype: str = "float16", scale: float = 1.0,
