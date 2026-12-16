@@ -531,7 +531,7 @@ def test_audit_runtime_rejects_invalid_noise_floor():
     # attribute() のガードにより audit_runtime 入口でも fail-loud に ValueError になる。
     rng = np.random.default_rng(0)
     a = rng.standard_normal((64, 64)).astype(np.float32)
-    for bad in (float("nan"), float("-inf"), -1.0):
+    for bad in (float("nan"), float("inf"), float("-inf"), -1.0):
         try:
             audit_runtime(a, a.copy(), K=64, noise_floor=bad)
             raise AssertionError(f"noise_floor={bad} が ValueError にならない（偽OK の疑い）")
