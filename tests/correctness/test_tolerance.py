@@ -67,10 +67,61 @@ def test_derived_still_catches_real_divergence():
     assert rep.max_abs_err > 0
 
 
+def _check_noise_floor_receiving_routes_reject_nonfinite():
+    """noise_floor を受け取る公開経路で、非有限・負値を同じ作法で拒否する。
+
+    derive_tolerance 本体の入口ガードだけでなく、noise_floor を外から受け取って
+    内部で許容導出・帰属へ渡す経路（equivalence/envelope）でも、inf が atol=inf
+    （常に等価）へ化けたり nan が返り値 dict へ verbatim で残ったりしないことを
+    固定する。有限の 0・正値は従来通り受理する（拒否の過剰適用をしない）。
+    """
+    from tsugi.envelope import certify_from_sample, certify_gemm
+
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal((8, 8)).astype(np.float32)
+    routes = (
+        ("derive_tolerance", lambda nf: derive_tolerance(8, "float16", noise_floor=nf)),
+        ("compare_gemm", lambda nf: compare_gemm(x, x.copy(), K=8, dtype="float32",
+                                                noise_floor=nf)),
+        ("certify_gemm", lambda nf: certify_gemm(K=8, dtype="float16", scale=1.0,
+                                                noise_floor=nf)),
+        ("certify_from_sample", lambda nf: certify_from_sample(x, K=8, dtype="float16",
+                                                              noise_floor=nf)),
+    )
+    for bad in (float("nan"), float("inf"), float("-inf"), -1.0):
+        for route, call in routes:
+            try:
+                call(bad)
+            except ValueError as e:
+                assert "noise_floor" in str(e), f"{route}: 引数名なし拒否: {e}"
+                assert "finite" in str(e), f"{route}: 有限性の理由なし拒否: {e}"
+                continue
+            raise AssertionError(f"{route}: noise_floor={bad} が ValueError にならない")
+
+    # 境界値 0 は既定と同じ結果、正の有限値は従来通り床として atol を広げる。
+    for route, zero_call, default_call in (
+        ("derive_tolerance",
+         lambda: derive_tolerance(8, "float16", noise_floor=0.0),
+         lambda: derive_tolerance(8, "float16")),
+        ("compare_gemm",
+         lambda: compare_gemm(x, x.copy(), K=8, dtype="float32", noise_floor=0.0).atol,
+         lambda: compare_gemm(x, x.copy(), K=8, dtype="float32").atol),
+        ("certify_gemm",
+         lambda: certify_gemm(K=8, dtype="float16", scale=1.0, noise_floor=0.0).certified_atol,
+         lambda: certify_gemm(K=8, dtype="float16", scale=1.0).certified_atol),
+        ("certify_from_sample",
+         lambda: certify_from_sample(x, K=8, dtype="float16", noise_floor=0.0).certified_atol,
+         lambda: certify_from_sample(x, K=8, dtype="float16").certified_atol),
+    ):
+        assert zero_call() == default_call(), f"{route}: noise_floor=0 が既定と不一致"
+    assert derive_tolerance(8, "float16", noise_floor=0.5)["atol"] == 0.5
+
+
 def test_noise_floor_widens_tolerance():
     t0 = derive_tolerance(512, "float16", noise_floor=0.0)
     t1 = derive_tolerance(512, "float16", noise_floor=1.0)
     assert t1["atol"] >= t0["atol"]
+    _check_noise_floor_receiving_routes_reject_nonfinite()
 
     # nan/inf/負値は比較や max() で別の結果に化けるため、入口で引数名つきに拒否する
     # （nondeterminism.attribute / runs_to_resolve と同型の fail-loud 境界）。
