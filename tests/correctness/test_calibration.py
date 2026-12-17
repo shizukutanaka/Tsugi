@@ -30,11 +30,32 @@ from tsugi.equivalence import compare_gemm, simulate_vendor_matmul  # noqa: E402
 from tsugi.report import Risk  # noqa: E402
 
 
+def _assert_rejects_with_reason(fn, name: str, value) -> None:
+    """ValueError に引数名と値を含む理由があることを固定する。"""
+    try:
+        fn()
+    except ValueError as e:
+        msg = str(e)
+        assert name in msg and repr(value) in msg, f"理由不足の ValueError: {msg}"
+    else:
+        raise AssertionError(f"{name}={value!r} を拒否せず受理した")
+
+
 def test_floor_grows_with_K():
     # 検出限界 = safety·√K·u は K とともに拡大する（偽OK 盲点が広がる）
     f256 = detectability_floor(256, "float16")["rel"]
     f8192 = detectability_floor(8192, "float16")["rel"]
     assert f8192 > f256 * 4  # √(8192/256)=√32≈5.7 倍
+
+    # 数値ガード: 壊れた1値が max()/乗算で黙って別の floor に化けない（P-13(b)）。
+    # K=0 は従来どおり max(1,K)=1 の扱いで受理し、正常系の式は変えない。
+    f0 = detectability_floor(0, "float16")
+    f1 = detectability_floor(1, "float16")
+    assert (f0["abs"], f0["rel"]) == (f1["abs"], f1["rel"])
+    _assert_rejects_with_reason(lambda: detectability_floor(-1), "K", -1)
+    for bad in (float("nan"), float("inf"), -1.0):
+        _assert_rejects_with_reason(lambda bad=bad: detectability_floor(1, scale=bad), "scale", bad)
+        _assert_rejects_with_reason(lambda bad=bad: detectability_floor(1, safety=bad), "safety", bad)
 
 
 def test_max_abs_misses_subfloor_scale_bug():
@@ -58,6 +79,12 @@ def test_systematic_check_catches_what_max_abs_misses():
     rep = check_systematic(base, bug, K, "float16")
     assert not rep.ok                     # 系統検査は捕まえる
     assert abs(rep.bias - 0.005) < 1e-4   # RMS 比が 0.5% を正しく測る
+
+    # safety=nan/inf の比較不能・常真化で守りが開かない（P-13(c)・fail-open 防止）。
+    for bad in (float("nan"), float("inf"), -1.0):
+        _assert_rejects_with_reason(
+            lambda bad=bad: check_systematic(base, bug, K, "float16", safety=bad),
+            "safety", bad)
 
 
 def test_systematic_check_uses_upper_bound_not_point_estimate_for_small_n():
@@ -94,6 +121,15 @@ def test_systematic_check_uses_upper_bound_not_point_estimate_for_small_n():
     assert rep.max_risk == Risk.BLOCK, (
         f"小 N の真の系統誤差を上側限界で捕まえられていない（偽OK 復活）: {rep.to_text()}")
     assert rep.bias_upper_bound > thresh
+
+    # n_boot=0 は空ブートストラップの nan にならず、負値は numpy の生 ValueError でなく
+    # 引数の理由が分かる ValueError になる。小テンソルの早期 return より先に検証する。
+    for bad in (0, -1):
+        _assert_rejects_with_reason(
+            lambda bad=bad: systematic_divergence_stderr(a, b, n_boot=bad), "n_boot", bad)
+        _assert_rejects_with_reason(
+            lambda bad=bad: systematic_divergence_stderr(np.array([1.0]), np.array([1.0]), n_boot=bad),
+            "n_boot", bad)
 
 
 def test_systematic_check_large_n_unaffected_by_upper_bound():

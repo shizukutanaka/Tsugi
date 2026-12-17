@@ -25,7 +25,7 @@ import numpy as np
 
 from .constants import SAFETY
 from .report import FindingReport, Risk
-from .tolerance import unit_roundoff
+from .tolerance import _validate_finite_nonnegative, unit_roundoff
 
 # 系統バイアスの警告閾値。BLOCK 閾値（thresh）の何割を超えたら WARN にするか。
 # 正確には: bias > thresh → BLOCK（系統誤り確定）/ bias > 0.5*thresh → WARN（接近中）。
@@ -39,6 +39,9 @@ def detectability_floor(K: int, dtype: str = "float16", scale: float = 1.0,
 
     rel = safety·√K·u（scale 非依存）。K とともに拡大する点が肝。
     """
+    _validate_finite_nonnegative("K", K)
+    _validate_finite_nonnegative("scale", scale)
+    _validate_finite_nonnegative("safety", safety)
     u = unit_roundoff(dtype)
     rel = safety * math.sqrt(max(1, K)) * u
     return {"abs": rel * scale, "rel": rel, "K": K, "dtype": dtype}
@@ -67,6 +70,9 @@ def systematic_divergence_stderr(a: np.ndarray, b: np.ndarray, n_boot: int = 200
     再標本化し、bias 統計量のばらつき（標準偏差）を経験的に求める。
     N が大きければ標準誤差は無視できるほど小さくなり挙動は変わらない。
     """
+    if (isinstance(n_boot, (bool, np.bool_))
+            or not isinstance(n_boot, (int, np.integer)) or n_boot < 1):
+        raise ValueError(f"n_boot must be an integer >= 1, got {n_boot!r}")
     af = np.asarray(a, dtype=np.float64).ravel()
     bf = np.asarray(b, dtype=np.float64).ravel()
     n = af.size
