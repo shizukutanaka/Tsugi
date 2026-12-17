@@ -44,7 +44,16 @@ def detectability_floor(K: int, dtype: str = "float16", scale: float = 1.0,
     _validate_finite_nonnegative("safety", safety)
     u = unit_roundoff(dtype)
     rel = safety * math.sqrt(max(1, K)) * u
-    return {"abs": rel * scale, "rel": rel, "K": K, "dtype": dtype}
+    abs_floor = rel * scale
+    if not (math.isfinite(rel) and math.isfinite(abs_floor)):
+        raise ValueError(
+            f"detectability_floor overflowed to non-finite floor "
+            f"(abs={abs_floor!r}, rel={rel!r}) from finite inputs "
+            f"K={K!r}, scale={scale!r}, safety={safety!r}: "
+            "the magnitude product exceeds float64 range; a non-finite "
+            "floor would silently force downstream detectability comparisons "
+            "to always-below-limit (fail-open)")
+    return {"abs": abs_floor, "rel": rel, "K": K, "dtype": dtype}
 
 
 def systematic_divergence(a: np.ndarray, b: np.ndarray) -> float:

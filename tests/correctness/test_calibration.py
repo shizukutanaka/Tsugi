@@ -26,6 +26,7 @@ from tsugi.calibration import (  # noqa: E402
     systematic_divergence,
     systematic_divergence_stderr,
 )
+from tsugi.constants import SAFETY  # noqa: E402
 from tsugi.equivalence import compare_gemm, simulate_vendor_matmul  # noqa: E402
 from tsugi.report import Risk  # noqa: E402
 
@@ -56,6 +57,27 @@ def test_floor_grows_with_K():
     for bad in (float("nan"), float("inf"), -1.0):
         _assert_rejects_with_reason(lambda bad=bad: detectability_floor(1, scale=bad), "scale", bad)
         _assert_rejects_with_reason(lambda bad=bad: detectability_floor(1, safety=bad), "safety", bad)
+
+    # 出力ガード: 入力が有限でも乗算連鎖が float64 を超えたら floor=inf/nan を返さず
+    # 理由つきに拒否する（inf floor は後段比較で全差分を「検出限界以下」へ化かす fail-open）。
+    overflow_cases = (
+        (dict(K=10**18, scale=1e308), "abs=inf", "rel=1953125.0"),
+        (dict(K=100, safety=1e308), "abs=inf", "rel=inf"),
+        (dict(K=100, safety=1e308, scale=0.0), "abs=nan", "rel=inf"),
+    )
+    for kwargs, abs_repr, rel_repr in overflow_cases:
+        try:
+            detectability_floor(**kwargs)
+        except ValueError as e:
+            msg = str(e)
+            assert "overflowed to non-finite floor" in msg, f"出力ガードの理由不足: {msg}"
+            assert abs_repr in msg and rel_repr in msg, f"非有限出力の内訳不足: {msg}"
+            assert "from finite inputs" in msg, f"入力が有限だった旨なし: {msg}"
+            assert f"K={kwargs['K']!r}" in msg, f"K の理由不足: {msg}"
+            assert f"scale={kwargs.get('scale', 1.0)!r}" in msg, f"scale の理由不足: {msg}"
+            assert f"safety={kwargs.get('safety', SAFETY)!r}" in msg, f"safety の理由不足: {msg}"
+        else:
+            raise AssertionError(f"overflow 入力を拒否せず非有限 floor を返した: {kwargs!r}")
 
 
 def test_max_abs_misses_subfloor_scale_bug():
