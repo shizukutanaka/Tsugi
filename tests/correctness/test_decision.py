@@ -19,6 +19,7 @@ from tsugi.decision import (  # noqa: E402
     compare_task,
     decision_flips,
     decompose_divergence,
+    flip_bound_from_divergence,
     flip_rate,
     margin,
     nucleus_flip_rate,
@@ -37,6 +38,17 @@ def _logits(seed=0, n=4000, c=200):
 
 def _vendor(z, eps, seed):
     return z + eps * np.random.default_rng(seed).standard_normal(z.shape).astype(np.float32)
+
+
+def _assert_rejects_with_reason(fn, name: str, value) -> None:
+    """ValueError に引数名と値を含む理由があることを固定する。"""
+    try:
+        fn()
+    except ValueError as e:
+        msg = str(e)
+        assert name in msg and repr(value) in msg, f"理由不足の ValueError: {msg}"
+    else:
+        raise AssertionError(f"{name}={value!r} を拒否せず受理した")
 
 
 def test_margin_is_top1_minus_top2():
@@ -440,6 +452,128 @@ def test_compare_task_unknown_raises():
         pass
 
 
+def test_numeric_input_guards_fail_loudly_and_valid_inputs_still_pass():
+    """decision 層の数値パラメータは NaN/Inf・領域外値を比較へ透過させず入口で弾く。
+
+    非有限値は率・許容誤差・確率・温度・個数として意味を持たない。一方で有限の通常値と
+    compare_decisions の top_p=0（nucleus 併記なしを表す既存の sentinel）は従来通り
+    受理しなければならない（拒否の過剰適用をしない正の対照）。
+    """
+    nan = float("nan")
+    rng = np.random.default_rng(11)
+    logits = rng.standard_normal((24, 6)).astype(np.float32)
+    logits_b = logits + 0.02 * rng.standard_normal(logits.shape).astype(np.float32)
+    values = rng.standard_normal(24)
+    values_b = values + 0.01 * rng.standard_normal(24)
+
+    scalar_cases = (
+        ("eps", lambda bad: tie_rate(logits, eps=bad)),
+        ("k", lambda bad: topk_flip_rate(logits, logits_b, k=bad)),
+        ("p", lambda bad: nucleus_flip_rate(logits, logits_b, p=bad)),
+        ("temperature", lambda bad: nucleus_flip_rate(logits, logits_b, p=0.9, temperature=bad)),
+        ("delta", lambda bad: predicted_flip_bound(logits, delta=bad)),
+        ("confidence", lambda bad: predicted_flip_bound(logits, delta=0.01, confidence=bad)),
+        ("rel_divergence", lambda bad: flip_bound_from_divergence(logits, rel_divergence=bad)),
+        ("confidence", lambda bad: flip_bound_from_divergence(
+            logits, rel_divergence=0.01, confidence=bad)),
+        ("atol", lambda bad: regression_flip_rate(values, values_b, atol=bad, rtol=0.0)),
+        ("rtol", lambda bad: regression_flip_rate(values, values_b, rtol=bad)),
+        ("threshold", lambda bad: binary_flip_rate(values, values_b, threshold=bad)),
+        ("threshold", lambda bad: binary_margin(values, threshold=bad)),
+        ("k", lambda bad: ranking_flip_rate(values, values_b, k=bad)),
+        ("flip_budget", lambda bad: compare_decisions(logits, logits_b, flip_budget=bad)),
+        ("topk", lambda bad: compare_decisions(logits, logits_b, topk=bad)),
+        ("top_p", lambda bad: compare_decisions(logits, logits_b, top_p=bad)),
+        ("temperature", lambda bad: compare_decisions(
+            logits, logits_b, top_p=0.9, temperature=bad)),
+        ("confidence", lambda bad: compare_decisions(logits, logits_b, confidence=bad)),
+        ("flip_budget", lambda bad: compare_task(
+            values, values_b, task="regression", flip_budget=bad)),
+        ("threshold", lambda bad: compare_task(values, values_b, task="binary", threshold=bad)),
+        ("k", lambda bad: compare_task(values, values_b, task="ranking", k=bad)),
+        ("atol", lambda bad: compare_task(
+            values, values_b, task="regression", atol=bad, rtol=0.0)),
+        ("rtol", lambda bad: compare_task(values, values_b, task="regression", rtol=bad)),
+        ("confidence", lambda bad: compare_task(
+            values, values_b, task="regression", confidence=bad)),
+        ("confidence", lambda bad: compare_task(
+            values, values_b, task="ranking", k=3, confidence=bad)),
+    )
+    for bad in (nan, float("inf"), float("-inf")):
+        for name, make_call in scalar_cases:
+            _assert_rejects_with_reason(lambda make_call=make_call, bad=bad: make_call(bad),
+                                        name, bad)
+
+    # 有限でも数学的領域外の値は、NaN と同じく比較・丸めで別の意味へ化かさない。
+    # （rollout の入力ガードと同じ契約。rate/probability は [0,1]、温度と許容は正・非負、
+    # top-k 個数は整数。）
+    domain_cases = (
+        ("eps", -0.1, lambda bad: tie_rate(logits, eps=bad)),
+        ("k", 0, lambda bad: topk_flip_rate(logits, logits_b, k=bad)),
+        ("k", 1.5, lambda bad: topk_flip_rate(logits, logits_b, k=bad)),
+        ("p", 0.0, lambda bad: nucleus_flip_rate(logits, logits_b, p=bad)),
+        ("p", 1.1, lambda bad: nucleus_flip_rate(logits, logits_b, p=bad)),
+        ("temperature", 0.0,
+         lambda bad: nucleus_flip_rate(logits, logits_b, p=0.9, temperature=bad)),
+        ("delta", -0.1, lambda bad: predicted_flip_bound(logits, delta=bad)),
+        ("confidence", 0.0, lambda bad: predicted_flip_bound(logits, 0.01, confidence=bad)),
+        ("confidence", 1.0, lambda bad: predicted_flip_bound(logits, 0.01, confidence=bad)),
+        ("rel_divergence", -0.1,
+         lambda bad: flip_bound_from_divergence(logits, rel_divergence=bad)),
+        ("atol", -0.1, lambda bad: regression_flip_rate(values, values_b, atol=bad)),
+        ("rtol", -0.1, lambda bad: regression_flip_rate(values, values_b, rtol=bad)),
+        ("k", 0, lambda bad: ranking_flip_rate(values, values_b, k=bad)),
+        ("flip_budget", -0.1, lambda bad: compare_decisions(logits, logits_b, flip_budget=bad)),
+        ("flip_budget", 1.1, lambda bad: compare_decisions(logits, logits_b, flip_budget=bad)),
+        ("topk", 0, lambda bad: compare_decisions(logits, logits_b, topk=bad)),
+        ("top_p", -0.1, lambda bad: compare_decisions(logits, logits_b, top_p=bad)),
+        ("top_p", 1.1, lambda bad: compare_decisions(logits, logits_b, top_p=bad)),
+        ("temperature", 0.0,
+         lambda bad: compare_decisions(logits, logits_b, top_p=0.9, temperature=bad)),
+        ("flip_budget", -0.1,
+         lambda bad: compare_task(values, values_b, task="regression", flip_budget=bad)),
+        ("k", 0, lambda bad: compare_task(values, values_b, task="ranking", k=bad)),
+        ("atol", -0.1,
+         lambda bad: compare_task(values, values_b, task="regression", atol=bad)),
+        ("rtol", -0.1,
+         lambda bad: compare_task(values, values_b, task="regression", rtol=bad)),
+        ("confidence", 0.0,
+         lambda bad: compare_task(values, values_b, task="regression", confidence=bad)),
+    )
+    for name, bad, make_call in domain_cases:
+        _assert_rejects_with_reason(lambda make_call=make_call, bad=bad: make_call(bad),
+                                    name, bad)
+
+    # per-sample delta 配列のどこか 1 要素が NaN でも、該当サンプルだけ静かに
+    # margin<2δ 判定から外れることを許さない。
+    delta = np.full(logits.shape[0], 0.01)
+    delta[3] = nan
+    try:
+        predicted_flip_bound(logits, delta)
+    except ValueError as e:
+        assert "delta" in str(e)
+    else:
+        raise AssertionError("NaN を含む per-sample delta を拒否せず受理した")
+
+    # 正の対照: 有限の通常値は従来どおり計算され、top_p=0 は nucleus 併記なしの
+    # 既存 sentinel として受理される。高発散の正常入力は NaN ガードで無害化しない。
+    assert 0.0 <= tie_rate(logits, eps=0.0) <= 1.0
+    assert 0.0 <= topk_flip_rate(logits, logits_b, k=2) <= 1.0
+    assert 0.0 <= nucleus_flip_rate(logits, logits_b, p=0.9, temperature=1.0) <= 1.0
+    assert 0.0 <= predicted_flip_bound(logits, delta=np.full(logits.shape[0], 0.01)) <= 1.0
+    assert 0.0 <= regression_flip_rate(values, values_b, atol=0.0, rtol=0.01) <= 1.0
+    assert 0.0 <= binary_flip_rate(values, values_b, threshold=0.5) <= 1.0
+    assert 0.0 <= ranking_flip_rate(values, values_b, k=3) <= 1.0
+
+    no_nucleus = compare_decisions(logits, logits_b, flip_budget=1.0, top_p=0.0)
+    assert no_nucleus.top_p == 0.0 and no_nucleus.nucleus_flip_rate == 0.0
+    diverged = logits + 2.0 * rng.standard_normal(logits.shape).astype(np.float32)
+    assert not compare_decisions(logits, diverged, flip_budget=0.001).ok
+    reg = compare_task(values, values + 3.0, task="regression",
+                       flip_budget=0.01, atol=0.0, rtol=0.01)
+    assert reg.flip_rate > 0.0 and not reg.ok
+
+
 def test_flip_bound_from_divergence_bridges_propagation_to_task():
     # propagation の相対発散 → タスクフリップ率上界。第2ベンダー無しで予測でき、
     # 同じ δ で実際に摂動したフリップ率の上界になっている（保守的）。
@@ -515,6 +649,7 @@ def main() -> int:
         test_compare_task_binary_ok_for_large_margin,
         test_compare_task_binary_warns_when_flips_not_near_tie,
         test_compare_task_unknown_raises,
+        test_numeric_input_guards_fail_loudly_and_valid_inputs_still_pass,
     ]
     for t in tests:
         try:

@@ -22,6 +22,13 @@ from dataclasses import dataclass
 import numpy as np
 
 from .report import FindingReport, Risk
+from .rollout import (
+    _validate_confidence,
+    _validate_finite,
+    _validate_integer,
+    _validate_positive_finite,
+    _validate_unit_interval,
+)
 
 # --- 閾値定数 (Q5: magic number 排除) ---
 # フリップしたサンプルの margin 中央値が全体中央値の何割を超えたら「near-tie に集中していない」
@@ -32,6 +39,49 @@ _NEAR_TIE_MARGIN_FRAC: float = 0.5
 _FLIP_BLOCK_RATIO: float = 10.0
 # flip_budget=0 の場合の BLOCK 最小フリップ率（1% = 実用上無視できない規模）。
 _FLIP_BLOCK_MIN: float = 0.01
+
+
+def _validate_nonnegative_finite(name: str, value: float) -> None:
+    """非負の有限実数だけを通す。"""
+    _validate_finite(name, value)
+    try:
+        valid = value >= 0.0
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be finite and >= 0, got {value!r}") from exc
+    if not valid:
+        raise ValueError(f"{name} must be finite and >= 0, got {value!r}")
+
+
+def _validate_nonnegative_finite_values(name: str, value) -> None:
+    """スカラまたは配列の全要素が非負の有限実数であることを要求する。"""
+    try:
+        values = np.asarray(value, dtype=np.float64)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be finite and >= 0, got {value!r}") from exc
+    if not np.all(np.isfinite(values)) or np.any(values < 0.0):
+        raise ValueError(f"{name} must be finite and >= 0, got {value!r}")
+
+
+def _validate_nucleus_p(value: float) -> None:
+    """nucleus 確率 p として意味を持つ (0, 1] だけを通す。"""
+    _validate_finite("p", value)
+    try:
+        valid = 0.0 < value <= 1.0
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"p must be finite and in (0, 1], got {value!r}") from exc
+    if not valid:
+        raise ValueError(f"p must be finite and in (0, 1], got {value!r}")
+
+
+def _validate_optional_top_p(value: float) -> None:
+    """compare_decisions では 0 が「nucleus 併記なし」の sentinel、(0, 1] が実測値。"""
+    _validate_finite("top_p", value)
+    try:
+        valid = value == 0.0 or 0.0 < value <= 1.0
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"top_p must be 0 or finite and in (0, 1], got {value!r}") from exc
+    if not valid:
+        raise ValueError(f"top_p must be 0 or finite and in (0, 1], got {value!r}")
 
 
 def margin(logits: np.ndarray) -> np.ndarray:
@@ -54,6 +104,7 @@ def tie_rate(logits: np.ndarray, eps: float = 0.0) -> float:
     tie-break 規約の差。量子化(int8/fp8)・マスク(-inf)で多発。tie_rate が高い領域では
     flip_rate の「発散」への帰属は信頼できない（規約依存）ことを示す診断。
     """
+    _validate_nonnegative_finite("eps", eps)
     m = margin(logits)
     return float(np.mean(m <= eps)) if m.size else 0.0
 
@@ -72,6 +123,7 @@ def topk_flip_rate(a: np.ndarray, b: np.ndarray, k: int = 5) -> float:
     候補がどれか境界（rank k と k+1）を跨ぐと flip = より大きな摂動を要し、生成の
     実効的な「選択肢の安定性」を測る。
     """
+    _validate_integer("k", k, minimum=1)
     af = np.asarray(a)
     bf = np.asarray(b)
     n, c = af.shape[0], af.shape[-1]
@@ -106,6 +158,8 @@ def nucleus_flip_rate(a: np.ndarray, b: np.ndarray, p: float = 0.9,
     argmax/top-k 集合と違い **スケール不変でない**（logit スケール=温度で nucleus が伸縮）。
     これは温度設定がベンダー間一致に効くことを意味する（honest な区別）。
     """
+    _validate_nucleus_p(p)
+    _validate_positive_finite("temperature", temperature)
     if np.asarray(a).shape[0] == 0:
         return 0.0
     ma = _nucleus_mask(a, p, temperature)
@@ -164,6 +218,8 @@ def predicted_flip_bound(ref_logits: np.ndarray, delta,
     p=0 と過信しない」問題）。ここでは観測比率でなく Wilson 信頼区間の片側上限を返す。
     n が大きければ上限は点推定にほぼ収束し挙動は変わらない（回帰なし）。
     """
+    _validate_nonnegative_finite_values("delta", delta)
+    _validate_confidence("confidence", confidence)
     from .rollout import flip_rate_upper_bound
     m = margin(ref_logits)
     if m.size == 0:
@@ -191,6 +247,7 @@ def flip_bound_from_divergence(ref_logits: np.ndarray, rel_divergence: float,
     max(derived, noise_floor) と同じ保守側に倒すパターン）、どちらの効果が支配的でも
     δ を過小評価しない per-sample 版にする。
     """
+    _validate_nonnegative_finite("rel_divergence", rel_divergence)
     x = np.asarray(ref_logits, dtype=np.float64)
     global_scale = float(np.sqrt(np.mean(x ** 2)) + 1e-30)
     per_sample_scale = np.sqrt(np.mean(x ** 2, axis=-1))
@@ -209,6 +266,8 @@ def regression_flip_rate(a: np.ndarray, b: np.ndarray, *,
     絶対的な atol の組み合わせ（numpy allclose と整合）。
     スケール不変でないため rtol の設定はタスク依存（例: 価格予測では 0.1%, 物理シミュは 1e-5）。
     """
+    _validate_nonnegative_finite("atol", atol)
+    _validate_nonnegative_finite("rtol", rtol)
     a_ = np.asarray(a, dtype=np.float64).ravel()
     b_ = np.asarray(b, dtype=np.float64).ravel()
     if a_.size == 0:
@@ -225,6 +284,7 @@ def binary_flip_rate(a: np.ndarray, b: np.ndarray, *,
     大きなマージンで同じ判断・0 付近でフリップしやすい（argmax の margin と類似の役割）。
     量子化（int8）や dtype 変換で threshold 付近の出力が揺れやすい（tie_rate と対応）。
     """
+    _validate_finite("threshold", threshold)
     a_ = np.asarray(a, dtype=np.float64).ravel()
     b_ = np.asarray(b, dtype=np.float64).ravel()
     if a_.size == 0:
@@ -237,6 +297,7 @@ def binary_margin(a: np.ndarray, *, threshold: float = 0.5) -> np.ndarray:
 
     argmax タスクの margin(logit) に相当。小さいほど near-tie（フリップしやすい）。
     """
+    _validate_finite("threshold", threshold)
     return np.abs(np.asarray(a, dtype=np.float64).ravel() - threshold)
 
 
@@ -246,6 +307,7 @@ def ranking_flip_rate(scores_a: np.ndarray, scores_b: np.ndarray, *, k: int = 10
     検索/推薦システムでは「上位 k 件が同じか」がユーザーに見える差。スコア値自体の
     乖離より集合一致が重要（argmax の topk_flip_rate と同じ思想・ndim=1 の listwise 版）。
     """
+    _validate_integer("k", k, minimum=1)
     a_ = np.asarray(scores_a, dtype=np.float64)
     b_ = np.asarray(scores_b, dtype=np.float64)
     if a_.ndim == 1:
@@ -326,6 +388,12 @@ def compare_task(a: np.ndarray, b: np.ndarray, *, task: str,
     チェックには使われていなかった——compare_decisions にあって compare_task に無い
     診断だった）。
     """
+    _validate_unit_interval("flip_budget", flip_budget)
+    _validate_finite("threshold", threshold)
+    _validate_integer("k", k, minimum=1)
+    _validate_nonnegative_finite("atol", atol)
+    _validate_nonnegative_finite("rtol", rtol)
+    _validate_confidence("confidence", confidence)
     from .rollout import flip_rate_upper_bound
     a_ = np.asarray(a, dtype=np.float64)
     b_ = np.asarray(b, dtype=np.float64)
@@ -418,6 +486,11 @@ def compare_decisions(a: np.ndarray, b: np.ndarray, *, flip_budget: float = 0.0,
     高いことがある（第21回の predicted_flip_bound と同型の盲点・rule-of-three）。
     n が大きければ上限は点推定にほぼ収束し挙動は変わらない。
     """
+    _validate_unit_interval("flip_budget", flip_budget)
+    _validate_integer("topk", topk, minimum=1)
+    _validate_optional_top_p(top_p)
+    _validate_positive_finite("temperature", temperature)
+    _validate_confidence("confidence", confidence)
     from .rollout import flip_rate_upper_bound
     flips = decision_flips(a, b)
     ref_logits = a if ref is None else ref
