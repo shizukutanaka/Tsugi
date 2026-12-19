@@ -31,17 +31,85 @@ from .report import FindingReport, Risk
 _INF_LEN = 2 ** 62   # safe_generation_length の実質 ∞（int で扱える上限・p=0 用）
 
 
+def _validate_finite(name: str, value: float) -> None:
+    """有限な実数だけを通す（不正値を比較・int 変換の内部エラーに化けさせない）。"""
+    try:
+        finite = math.isfinite(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be a finite real number, got {value!r}") from exc
+    if not finite:
+        raise ValueError(f"{name} must be a finite real number, got {value!r}")
+
+
+def _validate_unit_interval(name: str, value: float) -> None:
+    """[0, 1] の有限な実数だけを通す。"""
+    _validate_finite(name, value)
+    try:
+        valid = 0.0 <= value <= 1.0
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be finite and in [0, 1], got {value!r}") from exc
+    if not valid:
+        raise ValueError(f"{name} must be finite and in [0, 1], got {value!r}")
+
+
+def _validate_confidence(name: str, value: float) -> None:
+    """開区間 (0, 1) の信頼水準だけを通す。"""
+    _validate_finite(name, value)
+    try:
+        valid = 0.0 < value < 1.0
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(
+            f"{name} must be finite and in the open interval (0, 1), got {value!r}") from exc
+    if not valid:
+        raise ValueError(
+            f"{name} must be finite and in the open interval (0, 1), got {value!r}")
+
+
+def _validate_integer(name: str, value: int, *, minimum: int | None = None) -> None:
+    """整数引数だけを通す（小数の黙った切り捨てや numpy の生エラーを防ぐ）。"""
+    if (isinstance(value, (bool, np.bool_))
+            or not isinstance(value, (int, np.integer))):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    if minimum is not None and value < minimum:
+        raise ValueError(f"{name} must be an integer >= {minimum}, got {value!r}")
+
+
+def _validate_positive_finite(name: str, value: float) -> None:
+    """正の有限実数だけを通す。"""
+    _validate_finite(name, value)
+    try:
+        valid = value > 0.0
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be finite and > 0, got {value!r}") from exc
+    if not valid:
+        raise ValueError(f"{name} must be finite and > 0, got {value!r}")
+
+
+def _validate_top_p(value: float) -> None:
+    """nucleus サンプリングの top-p として意味を持つ (0, 1] だけを通す。"""
+    _validate_finite("top_p", value)
+    try:
+        valid = 0.0 < value <= 1.0
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"top_p must be finite and in (0, 1], got {value!r}") from exc
+    if not valid:
+        raise ValueError(f"top_p must be finite and in (0, 1], got {value!r}")
+
+
 def sequence_survival(flip_rate: float, length: int) -> float:
     """長さ `length` の生成が 2 ベンダーで完全一致する確率 = (1−p)^length。
 
     全ステップで一致して初めてシーケンス一致（1 度でも分岐すれば以降無相関）。
     """
+    _validate_unit_interval("flip_rate", flip_rate)
+    _validate_integer("length", length, minimum=0)
     p = min(max(flip_rate, 0.0), 1.0)
     return (1.0 - p) ** max(0, int(length))
 
 
 def expected_divergence_step(flip_rate: float) -> float:
     """初回発散トークンの期待位置 = 1/p（幾何分布の平均）。p=0 なら ∞（決して分岐しない）。"""
+    _validate_unit_interval("flip_rate", flip_rate)
     p = min(max(flip_rate, 0.0), 1.0)
     return math.inf if p <= 0.0 else 1.0 / p
 
@@ -51,6 +119,8 @@ def safe_generation_length(flip_rate: float, confidence: float = 0.99) -> int:
 
     L = floor(log(confidence)/log(1−p))。p=0 なら ∞（任意長で安全）、p=1 なら 0。
     """
+    _validate_unit_interval("flip_rate", flip_rate)
+    _validate_confidence("confidence", confidence)
     p = min(max(flip_rate, 0.0), 1.0)
     if p <= 0.0:
         return _INF_LEN                      # 実質 ∞
@@ -69,8 +139,13 @@ def flip_rate_upper_bound(flips: int, n_samples: int, confidence: float = 0.95) 
 
     n=0（データ無し）は 1.0（最大不確実＝最も保守的）を返す。
     """
+    _validate_integer("flips", flips, minimum=0)
+    _validate_integer("n_samples", n_samples)
+    _validate_confidence("confidence", confidence)
     if n_samples <= 0:
         return 1.0
+    if flips > n_samples:
+        raise ValueError(f"flips must be <= n_samples, got flips={flips!r}, n_samples={n_samples!r}")
     k = min(max(int(flips), 0), int(n_samples))
     phat = k / n_samples
     z = NormalDist().inv_cdf(min(max(confidence, 0.5), 1.0 - 1e-12))   # 片側
@@ -86,6 +161,8 @@ def divergence_step_quantile(flip_rate: float, q: float = 0.5) -> float:
 
     幾何分布の CDF が q に達する最小ステップ = ceil(log(1−q)/log(1−p))。
     """
+    _validate_unit_interval("flip_rate", flip_rate)
+    _validate_unit_interval("q", q)
     p = min(max(flip_rate, 0.0), 1.0)
     if p <= 0.0:
         return math.inf
@@ -131,6 +208,9 @@ def analyze_rollout(flip_rate: float, target_length: int, *,
     fail-safe のため両方を報告する（divergence_step_quantile は実装済みだが従来
     どのレポートにも接続されていなかった）。
     """
+    _validate_unit_interval("flip_rate", flip_rate)
+    _validate_integer("target_length", target_length, minimum=0)
+    _validate_confidence("confidence", confidence)
     p = min(max(flip_rate, 0.0), 1.0)
     surv = sequence_survival(p, target_length)
     safe = safe_generation_length(p, confidence)
@@ -205,6 +285,12 @@ def rollout_from_logits(logits_a: np.ndarray, logits_b: np.ndarray,
     `survival` は *完全トークン一致* の確率（厳格な下界）であり、意味的に等価な別文は
     「発散」に数える —— task 等価より厳しい側に倒す指標である点に注意。
     """
+    _validate_integer("target_length", target_length, minimum=0)
+    _validate_confidence("confidence", confidence)
+    _validate_confidence("sample_confidence", sample_confidence)
+    _validate_integer("topk", topk, minimum=1)
+    _validate_top_p(top_p)
+    _validate_positive_finite("temperature", temperature)
     n, k = _per_token_flips(logits_a, logits_b, decode, topk, top_p, temperature)
     p = flip_rate_upper_bound(k, n, sample_confidence) if conservative else (k / n if n else 0.0)
     return analyze_rollout(p, target_length, confidence=confidence)
@@ -216,6 +302,10 @@ def simulate_rollout(flip_rate: float, length: int, trials: int = 2000,
 
     各ステップで確率 p のフリップを引き、length 内で 1 度もフリップしなければ survival。
     """
+    _validate_unit_interval("flip_rate", flip_rate)
+    _validate_integer("length", length, minimum=0)
+    _validate_integer("trials", trials, minimum=0)
+    _validate_integer("seed", seed, minimum=0)
     p = min(max(flip_rate, 0.0), 1.0)
     rng = np.random.default_rng(seed)
     flips = rng.random((trials, max(0, int(length)))) < p
