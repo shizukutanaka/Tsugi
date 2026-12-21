@@ -75,7 +75,6 @@ def _validate_bounds(bounds, shape: tuple[int, ...]) -> tuple[np.ndarray, np.nda
 
 def _box(x0: np.ndarray, radius: float, bounds):
     """探索領域（＝認証エンベロープ）。bounds 明示か、無ければ x0 を中心に相対 radius。"""
-    _validate_finite_nonnegative("radius", radius)
     if bounds is not None:
         return _validate_bounds(bounds, x0.shape)
     span = radius * (float(np.max(np.abs(x0))) + 1e-12)
@@ -91,6 +90,7 @@ def search_worst_input(fn_a, fn_b, x0, *, radius: float = 1.0, steps: int = 400,
     (x_worst, div_worst) は seed 固定で再現する反例。`bounds=(lo,hi)` で認証エンベロープを
     明示でき、無ければ x0 まわりの相対 box を使う。
     """
+    _validate_finite_nonnegative("radius", radius)
     x0 = np.asarray(x0, dtype=np.float64)
     lo, hi = _box(x0, radius, bounds)
     rng = np.random.default_rng(seed)
@@ -143,11 +143,11 @@ def analyze_worst_case(fn_a, fn_b, samples, *, tol: float, radius: float = 1.0,
     samples: 代表入力の列（各々 fn_a/fn_b に渡せる配列）。探索は最も発散した代表から開始。
     """
     _validate_finite_nonnegative("tol", tol)
+    _validate_finite_nonnegative("radius", radius)
     samples = [np.asarray(s, dtype=np.float64) for s in samples]
     typ = [divergence(fn_a, fn_b, s, relative=relative) for s in samples]
     typical = float(np.median(typ)) if typ else 0.0
     start = samples[int(np.argmax(typ))] if typ else np.zeros(1)
-    _validate_finite_nonnegative("radius", radius)
     if bounds is not None:
         _validate_bounds(bounds, start.shape)
     x_w, d_w = search_worst_input(fn_a, fn_b, start, radius=radius, steps=steps,
