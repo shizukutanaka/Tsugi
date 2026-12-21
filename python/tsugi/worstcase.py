@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .report import FindingReport, Risk
+from .tolerance import _validate_finite_nonnegative
 
 
 def divergence(fn_a, fn_b, x, *, relative: bool = True) -> float:
@@ -47,12 +48,36 @@ def divergence(fn_a, fn_b, x, *, relative: bool = True) -> float:
     return num
 
 
+def _validate_bounds(bounds, shape: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
+    """bounds を x0 形状へ broadcast し、有限かつ lo<=hi の領域だけを返す。"""
+    try:
+        lo_raw, hi_raw = bounds
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"bounds must be a (lo, hi) pair, got {bounds!r}") from exc
+    try:
+        lo = np.broadcast_to(np.asarray(lo_raw, dtype=np.float64), shape).copy()
+        hi = np.broadcast_to(np.asarray(hi_raw, dtype=np.float64), shape).copy()
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(
+            f"bounds must be broadcastable to input shape {shape}, got {bounds!r}") from exc
+    if not np.all(np.isfinite(lo)) or not np.all(np.isfinite(hi)):
+        raise ValueError(
+            f"bounds must contain only finite values after broadcasting to shape {shape}, "
+            f"got lo={lo!r}, hi={hi!r}")
+    bad = np.argwhere(lo > hi)
+    if bad.size:
+        idx = tuple(int(i) for i in bad[0])
+        raise ValueError(
+            f"bounds must satisfy lo <= hi elementwise after broadcasting, "
+            f"got lo={lo[idx]!r} > hi={hi[idx]!r} at index {idx}")
+    return lo, hi
+
+
 def _box(x0: np.ndarray, radius: float, bounds):
     """探索領域（＝認証エンベロープ）。bounds 明示か、無ければ x0 を中心に相対 radius。"""
+    _validate_finite_nonnegative("radius", radius)
     if bounds is not None:
-        lo, hi = bounds
-        return (np.broadcast_to(np.asarray(lo, dtype=np.float64), x0.shape).copy(),
-                np.broadcast_to(np.asarray(hi, dtype=np.float64), x0.shape).copy())
+        return _validate_bounds(bounds, x0.shape)
     span = radius * (float(np.max(np.abs(x0))) + 1e-12)
     return x0 - span, x0 + span
 
@@ -117,10 +142,14 @@ def analyze_worst_case(fn_a, fn_b, samples, *, tol: float, radius: float = 1.0,
 
     samples: 代表入力の列（各々 fn_a/fn_b に渡せる配列）。探索は最も発散した代表から開始。
     """
+    _validate_finite_nonnegative("tol", tol)
     samples = [np.asarray(s, dtype=np.float64) for s in samples]
     typ = [divergence(fn_a, fn_b, s, relative=relative) for s in samples]
     typical = float(np.median(typ)) if typ else 0.0
     start = samples[int(np.argmax(typ))] if typ else np.zeros(1)
+    _validate_finite_nonnegative("radius", radius)
+    if bounds is not None:
+        _validate_bounds(bounds, start.shape)
     x_w, d_w = search_worst_input(fn_a, fn_b, start, radius=radius, steps=steps,
                                   seed=seed, relative=relative, bounds=bounds)
     d_w = max(d_w, max(typ) if typ else 0.0)

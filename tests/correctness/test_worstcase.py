@@ -21,6 +21,18 @@ from tsugi.worstcase import (  # noqa: E402
 )
 
 
+def _assert_value_error_contains(fn, needle: str):
+    try:
+        fn()
+    except ValueError as e:
+        assert needle in str(e), f"ValueError should mention {needle!r}, got: {e}"
+        return
+    except Exception as e:
+        raise AssertionError(
+            f"expected ValueError mentioning {needle!r}, got {type(e).__name__}: {e}") from e
+    raise AssertionError(f"expected ValueError mentioning {needle!r}")
+
+
 def _accum_precision_vendors():
     """累積精度が違う 2 ベンダーの二乗和。入力規模が増すと fp16 累積は swamping/飽和し、
     発散が *単調に* 増える（代表的な小入力では良性・大入力で破綻）。"""
@@ -59,16 +71,23 @@ def test_in_envelope_counterexample_is_block():
     assert rep.worst_divergence > rep.tol            # だが反例が許容を超える
     assert rep.max_risk == Risk.BLOCK
     assert rep.x_worst is not None                   # 再現可能な反例を返す
+    for bad_tol in (float("nan"), float("inf"), -1.0):
+        _assert_value_error_contains(
+            lambda bad_tol=bad_tol: analyze_worst_case(
+                fp16, fp32, samples, tol=bad_tol, steps=4, seed=0),
+            "tol")
 
 
 def test_identical_vendor_has_no_false_positive():
     # 真に同一なベンダー（同じ関数）は探索しても発散 0 → OK（偽陽性を出さない）
-    fp16, _ = _accum_precision_vendors()
+    fp16, fp32 = _accum_precision_vendors()
     rng = np.random.default_rng(0)
     samples = [rng.standard_normal(32) for _ in range(8)]
     rep = analyze_worst_case(fp16, fp16, samples, tol=1e-6, steps=200, seed=0)
     assert rep.worst_divergence == 0.0
     assert rep.max_risk == Risk.OK
+    zero = analyze_worst_case(fp16, fp32, samples, tol=0.0, radius=0.0, steps=4, seed=0)
+    assert zero.max_risk == Risk.BLOCK
 
 
 def test_search_is_reproducible():
@@ -87,6 +106,11 @@ def test_search_never_worsens_start():
     d_start = divergence(fp16, fp32, x0)
     _, d_w = search_worst_input(fp16, fp32, x0, radius=8.0, steps=500, seed=1)
     assert d_w >= d_start
+    for bad_radius in (float("nan"), float("inf"), -1.0):
+        _assert_value_error_contains(
+            lambda bad_radius=bad_radius: search_worst_input(
+                fp16, fp32, x0, radius=bad_radius, steps=2, seed=0),
+            "radius")
 
 
 def test_bounds_constrain_the_search():
@@ -99,6 +123,33 @@ def test_bounds_constrain_the_search():
     tight = analyze_worst_case(fp16, fp32, samples, tol=1e-2, steps=400, seed=0,
                                bounds=(-0.5, 0.5))
     assert wide.worst_divergence >= tight.worst_divergence
+
+    x2 = np.linspace(-1.0, 1.0, 2)
+    invalid_bounds = [
+        (float("nan"), 1.0),
+        (0.0, float("inf")),
+        (1.0, -1.0),
+        (np.array([0.0, float("nan")]), np.array([1.0, 1.0])),
+        (np.array([2.0, 0.0]), np.array([1.0, 1.0])),
+    ]
+    for bad_bounds in invalid_bounds:
+        _assert_value_error_contains(
+            lambda bad_bounds=bad_bounds: search_worst_input(
+                fp16, fp32, x2, steps=2, seed=0, bounds=bad_bounds),
+            "bounds")
+    lo_arr = np.array([-2.0, -2.0])
+    hi_arr = np.array([2.0, 2.0])
+    bx, _ = search_worst_input(fp16, fp32, x2, steps=2, seed=0, restarts=1,
+                               bounds=(lo_arr, hi_arr))
+    assert np.all(bx >= lo_arr) and np.all(bx <= hi_arr)
+    _assert_value_error_contains(
+        lambda: analyze_worst_case(fp16, fp32, samples, tol=1e-2, radius=float("nan"),
+                                   steps=2, seed=0),
+        "radius")
+    _assert_value_error_contains(
+        lambda: analyze_worst_case(fp16, fp32, samples, tol=1e-2, steps=2, seed=0,
+                                   bounds=(1.0, -1.0)),
+        "bounds")
 
 
 def main() -> int:
