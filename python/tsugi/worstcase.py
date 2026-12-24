@@ -42,9 +42,19 @@ def divergence(fn_a, fn_b, x, *, relative: bool = True) -> float:
     """入力 x における 2 ベンダー出力の発散（既定は相対・最大絶対差／出力規模）。"""
     a = np.asarray(fn_a(x), dtype=np.float64)
     b = np.asarray(fn_b(x), dtype=np.float64)
-    num = float(np.max(np.abs(a - b))) if a.size else 0.0
+    if np.isnan(a).any() or np.isnan(b).any():
+        raise ValueError("vendor output contains NaN")
+    if not a.size:
+        return 0.0
+    with np.errstate(invalid="ignore"):
+        diff = a - b
+    if np.isnan(diff).any():
+        raise ValueError("vendor output difference contains NaN (for example, inf - inf)")
+    num = float(np.max(np.abs(diff)))
+    if np.isinf(num):
+        return float("inf")
     if relative:
-        return num / (float(np.max(np.abs(a))) + 1e-30) if a.size else 0.0
+        return num / (float(np.max(np.abs(a))) + 1e-30)
     return num
 
 
@@ -92,6 +102,13 @@ def search_worst_input(fn_a, fn_b, x0, *, radius: float = 1.0, steps: int = 400,
     """
     _validate_finite_nonnegative("radius", radius)
     x0 = np.asarray(x0, dtype=np.float64)
+    bad_x0 = np.flatnonzero(~np.isfinite(np.ravel(x0)))
+    if bad_x0.size:
+        flat_index = int(bad_x0[0])
+        index = np.unravel_index(flat_index, x0.shape)
+        raise ValueError(
+            f"x0 must contain only finite values, got {np.ravel(x0)[flat_index]!r} "
+            f"at index {index}")
     lo, hi = _box(x0, radius, bounds)
     rng = np.random.default_rng(seed)
     best_x, best_d = x0.copy(), divergence(fn_a, fn_b, x0, relative=relative)
@@ -144,7 +161,13 @@ def analyze_worst_case(fn_a, fn_b, samples, *, tol: float, radius: float = 1.0,
     """
     _validate_finite_nonnegative("tol", tol)
     _validate_finite_nonnegative("radius", radius)
-    samples = [np.asarray(s, dtype=np.float64) for s in samples]
+    checked_samples = []
+    for i, sample in enumerate(samples):
+        arr = np.asarray(sample, dtype=np.float64)
+        if not np.all(np.isfinite(arr)):
+            raise ValueError(f"samples[{i}] must contain only finite values")
+        checked_samples.append(arr)
+    samples = checked_samples
     typ = [divergence(fn_a, fn_b, s, relative=relative) for s in samples]
     typical = float(np.median(typ)) if typ else 0.0
     start = samples[int(np.argmax(typ))] if typ else np.zeros(1)
