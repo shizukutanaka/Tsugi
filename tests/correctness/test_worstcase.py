@@ -152,6 +152,81 @@ def test_bounds_constrain_the_search():
         "bounds")
 
 
+def test_nonfinite_x0_and_samples_are_rejected():
+    # 非有限な探索開始点・代表入力は rng.uniform の生 OverflowError でなく、
+    # 引数名つき ValueError で拒否する（不正入力を探索へ通さない）。
+    fp16, fp32 = _accum_precision_vendors()
+    x0 = np.linspace(-1.0, 1.0, 4)
+    good_samples = [x0.copy()]
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        bad_x0 = x0.copy()
+        bad_x0[1] = bad
+        _assert_value_error_contains(
+            lambda bad_x0=bad_x0: search_worst_input(
+                fp16, fp32, bad_x0, steps=2, seed=0),
+            "x0")
+        bad_samples = [x0.copy(), bad_x0]
+        _assert_value_error_contains(
+            lambda bad_samples=bad_samples: analyze_worst_case(
+                fp16, fp32, bad_samples, tol=1.0, steps=2, seed=0),
+            "samples")
+        _assert_value_error_contains(
+            lambda bad_samples=bad_samples: analyze_worst_case(
+                fp16, fp32, bad_samples, tol=1.0, steps=2, seed=0),
+            "samples[1]")
+    rep = analyze_worst_case(fp16, fp32, good_samples, tol=1.0, steps=2, seed=0)
+    assert rep.n_samples == 1
+
+
+def test_vendor_nan_is_rejected_loudly():
+    # ベンダー出力の NaN（および inf - inf で差分が NaN 化する未定義比較）は、
+    # worst=nan で黙って通るのでなく direct/search/analyze の全経路で ValueError。
+    def finite(x):
+        return np.array([np.sum(np.asarray(x, dtype=np.float64) ** 2)])
+
+    def nanout(_x):
+        return np.array([np.nan])
+
+    def infout(_x):
+        return np.array([np.inf])
+
+    x0 = np.array([0.5])
+    for check in (
+        lambda: divergence(finite, nanout, x0),
+        lambda: search_worst_input(finite, nanout, x0, steps=2, seed=0),
+        lambda: analyze_worst_case(finite, nanout, [x0], tol=1.0, steps=2, seed=0),
+    ):
+        _assert_value_error_contains(check, "NaN")
+        _assert_value_error_contains(check, "vendor output")
+    for check in (
+        lambda: divergence(infout, infout, x0),
+        lambda: search_worst_input(infout, infout, x0, steps=2, seed=0),
+    ):
+        _assert_value_error_contains(check, "NaN")
+        _assert_value_error_contains(check, "vendor output")
+
+
+def test_infinite_divergence_remains_block_and_finite_inputs_pass():
+    # 正の対照: 片方だけの inf 出力は未定義（NaN）ではなく無限大の発散なので
+    # 従来どおり BLOCK。有限入力の正常経路は変えない。
+    def finite(x):
+        return np.array([np.sum(np.asarray(x, dtype=np.float64) ** 2)])
+
+    def infout(_x):
+        return np.array([np.inf])
+
+    x0 = np.array([0.5])
+    assert divergence(finite, infout, x0) == float("inf")
+    rep = analyze_worst_case(finite, infout, [x0], tol=1e-6, steps=2, seed=0,
+                             bounds=(-1.0, 1.0))
+    assert rep.worst_divergence == float("inf")
+    assert rep.max_risk == Risk.BLOCK
+    assert divergence(finite, finite, x0) == 0.0
+    ok = analyze_worst_case(finite, finite, [x0], tol=1e-6, steps=2, seed=0)
+    assert ok.worst_divergence == 0.0
+    assert ok.max_risk == Risk.OK
+
+
 def main() -> int:
     ok = True
     tests = [
@@ -161,6 +236,9 @@ def main() -> int:
         test_search_is_reproducible,
         test_search_never_worsens_start,
         test_bounds_constrain_the_search,
+        test_nonfinite_x0_and_samples_are_rejected,
+        test_vendor_nan_is_rejected_loudly,
+        test_infinite_divergence_remains_block_and_finite_inputs_pass,
     ]
     for t in tests:
         try:
