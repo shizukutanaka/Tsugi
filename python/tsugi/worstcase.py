@@ -90,6 +90,24 @@ def _validate_bounds(bounds, shape: tuple[int, ...]) -> tuple[np.ndarray, np.nda
     return lo, hi
 
 
+def _validate_within_explicit_bounds(label: str, x: np.ndarray,
+                                     lo: np.ndarray, hi: np.ndarray) -> None:
+    """明示 bounds を探索入力が逸脱していないか、要素位置つきで検査する。"""
+    x_flat = np.ravel(x)
+    lo_flat = np.ravel(lo)
+    hi_flat = np.ravel(hi)
+    bad = np.flatnonzero((x_flat < lo_flat) | (x_flat > hi_flat))
+    if bad.size:
+        flat_index = int(bad[0])
+        index = np.unravel_index(flat_index, x.shape)
+        value = x_flat[flat_index]
+        relation = "below lo" if value < lo_flat[flat_index] else "above hi"
+        raise ValueError(
+            f"{label} must lie within explicit bounds elementwise, got {value!r} "
+            f"{relation} at index {index}; bounds require "
+            f"lo={lo_flat[flat_index]!r} <= {label} <= hi={hi_flat[flat_index]!r}")
+
+
 def _box(x0: np.ndarray, radius: float, bounds):
     """探索領域（＝認証エンベロープ）。bounds 明示か、無ければ x0 を中心に相対 radius。"""
     if bounds is not None:
@@ -143,6 +161,8 @@ def search_worst_input(fn_a, fn_b, x0, *, radius: float = 1.0, steps: int = 400,
             f"x0 must contain only finite values, got {np.ravel(x0)[flat_index]!r} "
             f"at index {index}")
     lo, hi = _box(x0, radius, bounds)
+    if bounds is not None:
+        _validate_within_explicit_bounds("x0", x0, lo, hi)
     rng = np.random.default_rng(seed)
     best_x, best_d = x0.copy(), divergence(fn_a, fn_b, x0, relative=relative)
     per = max(1, steps // max(1, restarts))
@@ -204,9 +224,12 @@ def analyze_worst_case(fn_a, fn_b, samples, *, tol: float, radius: float = 1.0,
     samples = checked_samples
     typ = [divergence(fn_a, fn_b, s, relative=relative) for s in samples]
     typical = float(np.median(typ)) if typ else 0.0
-    start = samples[int(np.argmax(typ))] if typ else np.zeros(1)
+    start_index = int(np.argmax(typ)) if typ else None
+    start = samples[start_index] if start_index is not None else np.zeros(1)
     if bounds is not None:
-        _validate_bounds(bounds, start.shape)
+        lo, hi = _validate_bounds(bounds, start.shape)
+        label = f"samples[{start_index}]" if start_index is not None else "x0"
+        _validate_within_explicit_bounds(label, start, lo, hi)
     x_w, d_w = search_worst_input(fn_a, fn_b, start, radius=radius, steps=steps,
                                   seed=seed, relative=relative, bounds=bounds)
     d_w = max(d_w, max(typ) if typ else 0.0)
