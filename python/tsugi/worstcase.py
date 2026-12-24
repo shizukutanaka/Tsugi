@@ -46,13 +46,20 @@ def divergence(fn_a, fn_b, x, *, relative: bool = True) -> float:
         raise ValueError("vendor output contains NaN")
     if not a.size:
         return 0.0
-    with np.errstate(invalid="ignore"):
+    with np.errstate(over="ignore", invalid="ignore"):
         diff = a - b
     if np.isnan(diff).any():
         raise ValueError("vendor output difference contains NaN (for example, inf - inf)")
     num = float(np.max(np.abs(diff)))
     if np.isinf(num):
-        return float("inf")
+        if not relative:
+            return float("inf")
+        scale = float(np.max(np.abs(a))) + 1e-30
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            scaled_diff = a / scale - b / scale
+        if np.isnan(scaled_diff).any():
+            return float("inf")
+        return float(np.max(np.abs(scaled_diff)))
     if relative:
         return num / (float(np.max(np.abs(a))) + 1e-30)
     return num
@@ -87,8 +94,34 @@ def _box(x0: np.ndarray, radius: float, bounds):
     """探索領域（＝認証エンベロープ）。bounds 明示か、無ければ x0 を中心に相対 radius。"""
     if bounds is not None:
         return _validate_bounds(bounds, x0.shape)
-    span = radius * (float(np.max(np.abs(x0))) + 1e-12)
-    return x0 - span, x0 + span
+    with np.errstate(over="ignore"):
+        span = radius * (float(np.max(np.abs(x0))) + 1e-12)
+        lo = x0 - span
+        hi = x0 + span
+    if not np.all(np.isfinite(lo)) or not np.all(np.isfinite(hi)):
+        raise ValueError(
+            "x0 and radius must define a finite float64 search box, "
+            "but the implicit box endpoints overflow; pass explicit finite bounds "
+            "or reduce radius")
+    return lo, hi
+
+
+def _uniform_in_box(rng, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    with np.errstate(over="ignore"):
+        width = hi - lo
+    if np.all(np.isfinite(width)):
+        return rng.uniform(lo, hi)
+    u = rng.random(lo.shape)
+    with np.errstate(over="ignore"):
+        sample = (1.0 - u) * lo + u * hi
+    return np.clip(sample, lo, hi)
+
+
+def _step_scale(lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    with np.errstate(over="ignore"):
+        width = hi - lo
+    fallback = hi / 4.0 - lo / 4.0
+    return np.where(np.isfinite(width), width / 4.0, fallback)
 
 
 def search_worst_input(fn_a, fn_b, x0, *, radius: float = 1.0, steps: int = 400,
@@ -114,11 +147,12 @@ def search_worst_input(fn_a, fn_b, x0, *, radius: float = 1.0, steps: int = 400,
     best_x, best_d = x0.copy(), divergence(fn_a, fn_b, x0, relative=relative)
     per = max(1, steps // max(1, restarts))
     for r in range(max(1, restarts)):
-        x = x0.copy() if r == 0 else rng.uniform(lo, hi)
+        x = x0.copy() if r == 0 else _uniform_in_box(rng, lo, hi)
         d = divergence(fn_a, fn_b, x, relative=relative)
-        scale = (hi - lo) / 4.0
+        scale = _step_scale(lo, hi)
         for _ in range(per):
-            cand = np.clip(x + rng.standard_normal(x.shape) * scale, lo, hi)
+            with np.errstate(over="ignore"):
+                cand = np.clip(x + rng.standard_normal(x.shape) * scale, lo, hi)
             dc = divergence(fn_a, fn_b, cand, relative=relative)
             if dc > d:
                 x, d = cand, dc
