@@ -227,6 +227,54 @@ def test_infinite_divergence_remains_block_and_finite_inputs_pass():
     assert ok.max_risk == Risk.OK
 
 
+def test_huge_finite_explicit_bounds_are_searched_without_raw_overflow():
+    huge = 1e308
+
+    def sat_a(x):
+        return 1.0 + np.tanh(np.asarray(x, dtype=np.float64) * 1e-308)
+
+    def sat_b(x):
+        return 1.0 + np.tanh(np.asarray(x, dtype=np.float64) * 2e-308)
+
+    x0 = np.array([0.5, -0.25])
+    xw, dw = search_worst_input(sat_a, sat_b, x0, steps=8, restarts=2, seed=0,
+                                bounds=(-huge, huge))
+    assert np.all(np.isfinite(xw))
+    assert np.all(xw >= -huge) and np.all(xw <= huge)
+    assert np.isfinite(dw)
+    rep = analyze_worst_case(sat_a, sat_b, [x0], tol=1.0, steps=8, seed=0,
+                             bounds=(-huge, huge))
+    assert np.all(np.isfinite(rep.x_worst))
+    assert np.all(rep.x_worst >= -huge) and np.all(rep.x_worst <= huge)
+    assert np.isfinite(rep.worst_divergence)
+
+
+def test_huge_finite_implicit_box_and_relative_divergence_are_loud_or_exact():
+    huge = 1e308
+
+    def identity(x):
+        return np.asarray(x, dtype=np.float64).copy()
+
+    def neg_identity(x):
+        return -np.asarray(x, dtype=np.float64)
+
+    x0 = np.array([huge, -huge])
+    _assert_value_error_contains(
+        lambda: search_worst_input(identity, neg_identity, x0, steps=2, seed=0),
+        "x0")
+    _assert_value_error_contains(
+        lambda: search_worst_input(identity, neg_identity, x0, steps=2, seed=0),
+        "radius")
+    _assert_value_error_contains(
+        lambda: analyze_worst_case(identity, neg_identity, [x0], tol=1.0, steps=2,
+                                   seed=0),
+        "radius")
+    assert divergence(identity, neg_identity, np.array([huge])) == 2.0
+    assert divergence(identity, neg_identity, np.array([-huge])) == 2.0
+    small = np.array([0.5])
+    assert divergence(identity, neg_identity, small) == 2.0
+
+
 def main() -> int:
     ok = True
     tests = [
@@ -239,6 +287,8 @@ def main() -> int:
         test_nonfinite_x0_and_samples_are_rejected,
         test_vendor_nan_is_rejected_loudly,
         test_infinite_divergence_remains_block_and_finite_inputs_pass,
+        test_huge_finite_explicit_bounds_are_searched_without_raw_overflow,
+        test_huge_finite_implicit_box_and_relative_divergence_are_loud_or_exact,
     ]
     for t in tests:
         try:
