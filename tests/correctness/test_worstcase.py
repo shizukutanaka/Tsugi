@@ -117,7 +117,7 @@ def test_bounds_constrain_the_search():
     # 探索領域（エンベロープ）を狭めると最悪発散は緩む（box 制約が効く＝envelope と接続）
     fp16, fp32 = _accum_precision_vendors()
     rng = np.random.default_rng(5)
-    samples = [rng.standard_normal(32) for _ in range(8)]
+    samples = [rng.uniform(-0.4, 0.4, 32) for _ in range(8)]
     wide = analyze_worst_case(fp16, fp32, samples, tol=1e-2, steps=400, seed=0,
                               bounds=(-30.0, 30.0))
     tight = analyze_worst_case(fp16, fp32, samples, tol=1e-2, steps=400, seed=0,
@@ -227,6 +227,42 @@ def test_infinite_divergence_remains_block_and_finite_inputs_pass():
     assert ok.max_risk == Risk.OK
 
 
+def test_x0_outside_explicit_bounds_is_rejected():
+    def double(x):
+        return np.asarray(x, dtype=np.float64) * 2.0
+
+    def identity(x):
+        return np.asarray(x, dtype=np.float64).copy()
+
+    x0 = np.array([2.0])
+    def direct_outside():
+        search_worst_input(double, identity, x0, steps=2, seed=0, bounds=(-1.0, 1.0))
+    _assert_value_error_contains(direct_outside, "x0")
+    _assert_value_error_contains(direct_outside, "bounds")
+
+    edge = np.array([-1.0, 1.0])
+    bx, _ = search_worst_input(double, identity, edge, steps=2, seed=0, restarts=1,
+                               bounds=(-1.0, 1.0))
+    assert np.all(bx >= -1.0) and np.all(bx <= 1.0)
+
+    implicit_x, _ = search_worst_input(double, identity, x0, steps=2, seed=0, restarts=1)
+    assert np.array_equal(implicit_x, x0)
+
+    def squared_a(x):
+        return np.asarray(x, dtype=np.float64) ** 2
+
+    def squared_b(x):
+        arr = np.asarray(x, dtype=np.float64)
+        return arr ** 2 + np.where(np.abs(arr) > 1.0, arr ** 2, 0.0)
+
+    samples = [np.array([0.5]), np.array([2.0])]
+    def analyze_outside():
+        analyze_worst_case(squared_a, squared_b, samples, tol=1.0, steps=2, seed=0,
+                           bounds=(-1.0, 1.0))
+    _assert_value_error_contains(analyze_outside, "samples[1]")
+    _assert_value_error_contains(analyze_outside, "bounds")
+
+
 def test_huge_finite_explicit_bounds_are_searched_without_raw_overflow():
     huge = 1e308
 
@@ -287,6 +323,7 @@ def main() -> int:
         test_nonfinite_x0_and_samples_are_rejected,
         test_vendor_nan_is_rejected_loudly,
         test_infinite_divergence_remains_block_and_finite_inputs_pass,
+        test_x0_outside_explicit_bounds_is_rejected,
         test_huge_finite_explicit_bounds_are_searched_without_raw_overflow,
         test_huge_finite_implicit_box_and_relative_divergence_are_loud_or_exact,
     ]
