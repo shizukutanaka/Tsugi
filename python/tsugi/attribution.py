@@ -41,6 +41,7 @@ import numpy as np
 
 from .report import FindingReport, Risk
 from .blame import _RATIO_THRESHOLD_TIED
+from .tolerance import _validate_finite_nonnegative
 
 # 最終発散が tol の何倍を超えたら WARN → BLOCK に格上げするか。
 # blame._BLOCK_DIST_RATIO と同じ論拠（tolerance は safety·√K·u マージン込みで、その 10× 超は
@@ -79,6 +80,7 @@ def find_onset(divs: list[float], threshold: float) -> int | None:
     binary search を模倣: divs が単調でなくても使えるが、単調な場合は
     bisect で O(log L) に落とせる。非単調（発散が下がることがある）場合は線形。
     """
+    _validate_finite_nonnegative("threshold", threshold)
     for i, d in enumerate(divs):
         if d > threshold:
             return i
@@ -161,6 +163,7 @@ def attribute(layers_a: Sequence[Callable], layers_b: Sequence[Callable],
     tol: 単一カーネル等価の許容（tolの超過をonset として定義）。
     names: 層名のリスト（指定するとレポートが読みやすい）。
     """
+    _validate_finite_nonnegative("tol", tol)
     divs = layer_divergences(layers_a, layers_b, x, relative=relative)
     onset = find_onset(divs, tol)
     spike = find_spike(divs)
@@ -241,6 +244,7 @@ def diagnose(layers_a: Sequence[Callable], layers_b: Sequence[Callable],
 
     layers_oracle: oracle（CPU float64 参照）の各層 callable。なければ blame スキップ。
     """
+    _validate_finite_nonnegative("tol", tol)
     from .blame import layer_blame
 
     divs = layer_divergences(layers_a, layers_b, x, relative=relative)

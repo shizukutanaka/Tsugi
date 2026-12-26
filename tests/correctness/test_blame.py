@@ -255,6 +255,31 @@ def test_compare_accuracy_tied_both_far_becomes_block():
                or "両方" in f.message for f in rep.findings)
 
 
+def _assert_value_error_contains(fn, needle: str):
+    try:
+        fn()
+    except ValueError as e:
+        assert needle in str(e), f"ValueError should mention {needle!r}, got: {e}"
+        assert "finite" in str(e), f"ValueError should explain finiteness, got: {e}"
+        return
+    raise AssertionError(f"expected ValueError mentioning {needle!r}")
+
+
+def test_compare_accuracy_rejects_invalid_tol_and_accepts_zero():
+    oracle = np.array([1.0])
+    a = oracle.copy()
+    b = oracle + 100.0
+    for bad in (float("nan"), float("inf"), -1.0):
+        _assert_value_error_contains(
+            lambda bad=bad: compare_accuracy(a, b, oracle, tol=bad), "tol")
+
+    exact = compare_accuracy(a, a, oracle, tol=0.0)
+    assert exact.max_risk == Risk.OK
+    diverged = compare_accuracy(a, b, oracle, tol=0.0)
+    assert diverged.max_risk >= Risk.WARN
+    assert diverged.closer == "A"
+
+
 def main():
     tests = [
         test_accuracy_relative_exact_match,
@@ -277,6 +302,7 @@ def main():
         test_layer_blame_truncates_to_shortest,
         test_attribution_blame_chain,
         test_compare_accuracy_tied_both_far_becomes_block,
+        test_compare_accuracy_rejects_invalid_tol_and_accepts_zero,
     ]
     passed = failed = 0
     for t in tests:
