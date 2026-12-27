@@ -45,6 +45,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .report import FindingReport, Risk
+from .tolerance import _validate_finite_nonnegative
 
 # tol の何倍を超えたら WARN → BLOCK に格上げするか。
 # 論拠: tolerance.derive_tolerance がすでに safety·√K·u の安全マージンを含む（保守的）。
@@ -101,6 +102,7 @@ def compare_accuracy(a: np.ndarray | Sequence, b: np.ndarray | Sequence,
     oracle_check.verify_oracle で oracle の健全性を事前確認してから呼ぶこと推奨。
     attribution.spike（どの層）と組み合わせて "どの層の、どちらのベンダーの実装か" を特定。
     """
+    _validate_finite_nonnegative("tol", tol)
     a_arr = np.asarray(a, dtype=np.float64)
     b_arr = np.asarray(b, dtype=np.float64)
     ref = np.asarray(oracle, dtype=np.float64)

@@ -12,6 +12,7 @@ from tsugi.attribution import (
     AttributionReport,
     attribute,
     bisect_onset,
+    diagnose,
     find_onset,
     find_spike,
     layer_divergences,
@@ -424,6 +425,58 @@ def test_attribute_names_padded_when_too_short():
     assert rep.layer_names[1] == "layer[1]"
 
 
+def _assert_value_error_contains(fn, needle: str):
+    try:
+        fn()
+    except ValueError as e:
+        assert needle in str(e), f"ValueError should mention {needle!r}, got: {e}"
+        assert "finite" in str(e), f"ValueError should explain finiteness, got: {e}"
+        return
+    raise AssertionError(f"expected ValueError mentioning {needle!r}")
+
+
+def test_find_onset_rejects_invalid_threshold_and_accepts_zero():
+    divs = [0.0, 99.0]
+    for bad in (float("nan"), float("inf"), -1.0):
+        _assert_value_error_contains(lambda bad=bad: find_onset(divs, bad), "threshold")
+
+    assert find_onset([0.0, 0.0], 0.0) is None
+    assert find_onset(divs, 0.0) == 1
+
+
+def test_attribute_rejects_invalid_tol_and_accepts_zero():
+    layers_a = [_identity, _identity]
+    layers_b = [_identity, _scale(100.0)]
+    x = np.array([1.0])
+    for bad in (float("nan"), float("inf"), -1.0):
+        _assert_value_error_contains(
+            lambda bad=bad: attribute(layers_a, layers_b, x, tol=bad, relative=False),
+            "tol")
+
+    rep = attribute(layers_a, layers_b, x, tol=0.0, relative=False)
+    assert rep.onset == 1
+    clean = attribute(layers_a, layers_a, x, tol=0.0, relative=False)
+    assert clean.onset is None
+    assert clean.max_risk == Risk.OK
+
+
+def test_diagnose_rejects_invalid_tol_and_accepts_zero():
+    oracle_layers = [_identity, _identity]
+    layers_a = [_identity, _identity]
+    layers_b = [_identity, _scale(100.0)]
+    x = np.array([1.0])
+    for bad in (float("nan"), float("inf"), -1.0):
+        _assert_value_error_contains(
+            lambda bad=bad: diagnose(layers_a, layers_b, oracle_layers, x,
+                                     tol=bad, relative=False),
+            "tol")
+
+    rep = diagnose(layers_a, layers_b, oracle_layers, x, tol=0.0, relative=False)
+    assert rep.onset == 1
+    assert rep.spike == 1
+    assert rep.spike_closer == "A"
+
+
 def main():
     tests = [
         test_layer_divergences_identical_vendors,
@@ -460,6 +513,9 @@ def main():
         test_spike_name_is_property_not_method,
         test_attribute_names_truncated_when_too_long,
         test_attribute_names_padded_when_too_short,
+        test_find_onset_rejects_invalid_threshold_and_accepts_zero,
+        test_attribute_rejects_invalid_tol_and_accepts_zero,
+        test_diagnose_rejects_invalid_tol_and_accepts_zero,
     ]
     passed = failed = 0
     for t in tests:
