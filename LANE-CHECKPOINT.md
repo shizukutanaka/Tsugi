@@ -1,6 +1,6 @@
 # LANE-CHECKPOINT — tsugi threshold guards 1228
 
-状態: 回帰テスト追加済み・修正前失敗を確認済み
+状態: 実装済み・検証完了（最終コミット前）
 ブランチ: `lane/tsugi-threshold-guards-1228`
 起点: 現行 main `13a6df6`
 
@@ -63,8 +63,25 @@ layer 2 で発散 10.0 を入れた入力では:
 - `python3 tests/correctness/test_attribution.py` → 36/37, rc=1。`test_bisect_onset_no_perturbation` が `tol` を拒否しないため FAIL。
 - `python3 tests/correctness/test_blame.py` → 20/21, rc=1。`test_ratio_threshold_controls_tied` が `ratio_threshold` を拒否しないため FAIL。
 
-## 次段
+## 実装内容
 
-1. `bisect_onset` の `tol` は PR #16 と同じ `_validate_finite_nonnegative`（有限かつ非負、0 と有限巨大値は受理）で入口ガードする。
-2. `compare_accuracy` の `ratio_threshold` は証拠比の閾値なので、0・負数・非有限を拒否する正の有限ガードに揃える。有限巨大値は利用者が明示した「常に TIED 側」の緩い設定として受理する。
-3. 対象テスト → 全テスト → verify.py の順で検証する。
+- `python/tsugi/attribution.py`: `bisect_onset` 入口で `_validate_finite_nonnegative("tol", tol)`。NaN・±inf・負値を引数名つき ValueError で拒否し、0 と有限巨大値は従来どおり受理。
+- `python/tsugi/blame.py`: `compare_accuracy` 入口で `_validate_positive_finite("ratio_threshold", ratio_threshold)`。0・負数・NaN・±inf を拒否し、正の有限値（有限巨大値を含む）は受理。
+- 回帰テストは既存テスト関数内へ追加したため、テスト関数数・README/docs 件数は不変。
+
+## 修正後の実測
+
+- `python3 tests/correctness/test_attribution.py` → 37/37 passed, rc=0。
+- `python3 tests/correctness/test_blame.py` → 21/21 passed, rc=0。
+- 直接プローブ: `bisect_onset` は dirty 入力で `tol=0.0` → onset 2、`tol=1e308` → None、負値/NaN/±inf → 理由つき ValueError。`compare_accuracy` は `ratio_threshold=1.2` → A、2.0/1e308 → TIED、0/負値/NaN/±inf → 理由つき ValueError。
+- `python3 tests/correctness/run.py` → CPU suites PASS (28 files)、hardware required SKIP 2, rc=0。
+- `python3 verify.py` → VERIFY PASS: 168/168 invariants, rc=0。
+- `PYTHONPATH=python python3 examples/audit_demo.py` → rc=0, 69 lines。
+- `PYTHONPATH=python python3 -m tsugi.portcheck examples/user_kernel.py` → rc=0, 29 lines。
+- examples smoke (`matmul.py`, `user_kernel.py`, `audit_demo.py`) → rc=0。
+- `ruff check python/ verify.py tests/ examples/` → rc=1, 188 errors。既存の広範な lint 失敗（import ordering 等）で、このレーンの対象外。`python/tsugi/blame.py` には指摘なし。`python/tsugi/attribution.py` の import ordering 指摘は今回の編集行前からある既存配置。
+
+## 残段
+
+1. 実装とチェックポイントをコミットして push する。
+2. `REPORT.md` を未コミットのまま作成する。
