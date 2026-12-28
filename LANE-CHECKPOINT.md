@@ -1,6 +1,6 @@
 # LANE-CHECKPOINT — tsugi threshold guards 1228
 
-状態: 実装済み・検証完了（最終コミット前）
+状態: 完了（Accepted）
 ブランチ: `lane/tsugi-threshold-guards-1228`
 起点: 現行 main `13a6df6`
 
@@ -83,5 +83,4 @@ layer 2 で発散 10.0 を入れた入力では:
 
 ## 残段
 
-1. 実装とチェックポイントをコミットして push する。
-2. `REPORT.md` を未コミットのまま作成する。
+- 実装・検証・コミット・push は完了。`REPORT.md` を未コミットのまま作成してレーンを終える。
