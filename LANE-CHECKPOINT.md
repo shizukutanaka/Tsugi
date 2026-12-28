@@ -1,6 +1,6 @@
 # LANE-CHECKPOINT — tsugi threshold guards 1228
 
-状態: 再現完了・実装前
+状態: 回帰テスト追加済み・修正前失敗を確認済み
 ブランチ: `lane/tsugi-threshold-guards-1228`
 起点: 現行 main `13a6df6`
 
@@ -56,8 +56,15 @@ layer 2 で発散 10.0 を入れた入力では:
 - `ratio_threshold=NaN` → `closer=B`（同上）
 - `ratio_threshold=+inf` → `closer=TIED`
 
+## 修正前テスト失敗（回帰テストの負の確認）
+
+既存テスト関数内へ回帰ケースを追加し、実装修正前に実行:
+
+- `python3 tests/correctness/test_attribution.py` → 36/37, rc=1。`test_bisect_onset_no_perturbation` が `tol` を拒否しないため FAIL。
+- `python3 tests/correctness/test_blame.py` → 20/21, rc=1。`test_ratio_threshold_controls_tied` が `ratio_threshold` を拒否しないため FAIL。
+
 ## 次段
 
-1. まず回帰ケースを既存テスト関数へ追加し、修正前に落ちることを確認する。
-2. 既存の同型ガード（`_validate_finite_nonnegative` / 必要なら既存の positive finite validator）の流儀に揃えて実装する。
+1. `bisect_onset` の `tol` は PR #16 と同じ `_validate_finite_nonnegative`（有限かつ非負、0 と有限巨大値は受理）で入口ガードする。
+2. `compare_accuracy` の `ratio_threshold` は証拠比の閾値なので、0・負数・非有限を拒否する正の有限ガードに揃える。有限巨大値は利用者が明示した「常に TIED 側」の緩い設定として受理する。
 3. 対象テスト → 全テスト → verify.py の順で検証する。
