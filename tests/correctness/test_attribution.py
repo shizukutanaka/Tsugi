@@ -196,6 +196,12 @@ def test_bisect_onset_no_perturbation():
     x = np.array([1.0])
     fa, fb = _make_prefix_fns(layers, layers, x)
     assert bisect_onset(fa, fb, x, n_layers=5, tol=0.001) is None
+    for bad in (float("nan"), float("inf"), -float("inf"), -1.0):
+        _assert_value_error_contains(
+            lambda bad=bad: bisect_onset(fa, fb, x, n_layers=5, tol=bad),
+            "tol")
+    assert bisect_onset(fa, fb, x, n_layers=5, tol=0.0) is None
+    assert bisect_onset(fa, fb, x, n_layers=5, tol=1e308) is None
 
 
 def test_bisect_onset_at_layer_0():

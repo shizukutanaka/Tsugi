@@ -316,6 +316,7 @@ def bisect_onset(fn_prefix_a: Callable[[int, np.ndarray | Sequence], np.ndarray]
     layer_divergences（全層を全部流す）より呼び出し回数が少ないが、
     prefix を独立に計算できる構造（ステートレスな前向き計算）が必要。
     """
+    _validate_finite_nonnegative("tol", tol)
     if n_layers <= 0:
         return None
 

@@ -121,6 +121,13 @@ def test_ratio_threshold_controls_tied():
     assert rep_tight.closer == "A", f"expected closer=A (A is nearer), got {rep_tight.closer}"
     # loose threshold: 1.5 < 2.0 → TIED
     assert rep_loose.closer == "TIED", f"expected TIED, got {rep_loose.closer}"
+    for bad in (0.0, -1.0, float("nan"), float("inf"), -float("inf")):
+        _assert_value_error_contains(
+            lambda bad=bad: compare_accuracy(a, b, oracle, tol=0.01,
+                                             ratio_threshold=bad),
+            "ratio_threshold")
+    huge = compare_accuracy(a, b, oracle, tol=0.01, ratio_threshold=1e308)
+    assert huge.closer == "TIED"
 
 
 def test_compare_accuracy_absolute_mode():
